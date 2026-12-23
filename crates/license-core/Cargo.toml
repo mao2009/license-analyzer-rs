@@ -1,0 +1,25 @@
+[package]
+name = "license-core"
+description = "Core models and deterministic analysis primitives for license-analyzer-rs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+glob.workspace = true
+walkdir.workspace = true
+semver.workspace = true
+cargo_metadata.workspace = true
+spdx.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+spdx = { workspace = true, features = ["text"] }
+jsonschema.workspace = true

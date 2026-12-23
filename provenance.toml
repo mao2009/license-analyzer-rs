@@ -1,0 +1,38 @@
+schema_version = "1"
+
+# Claims about this repository. UNVERIFIED is honest: the entries record what is
+# known, and validation reports that they still need review.
+
+[[entries]]
+id = "PROV-SRC"
+path = "crates/**"
+region = "workspace implementation"
+kind = "own"
+license = "MIT"
+usage = "implemented for license-analyzer-rs"
+evidence = ["authored in this repository"]
+verification = "UNVERIFIED"
+notes = "Files under crates/ were written for this project. External dependencies are not vendored and are analyzed separately from Cargo metadata."
+
+[[entries]]
+id = "PROV-FIXTURES"
+path = "fixtures/**"
+region = "test fixtures"
+kind = "own"
+license = "MIT"
+usage = "synthetic fixtures for tests"
+evidence = ["authored in this repository"]
+verification = "UNVERIFIED"
+notes = "License texts are standard license wording used for detection tests; they are not distributed as project code."
+
+[[entries]]
+id = "PROV-MIT-TEXT"
+path = "fixtures/licenses/MIT.txt"
+kind = "external_oss"
+license = "MIT"
+usage = "license text used as a detection fixture"
+verification = "UNVERIFIED"
+
+[entries.origin]
+url = "https://opensource.org/license/mit"
+file = "MIT license text"

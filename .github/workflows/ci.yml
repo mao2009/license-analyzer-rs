@@ -1,0 +1,210 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  fmt:
+    name: rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  clippy:
+    name: clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+
+  msrv:
+    name: MSRV 1.95
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace
+
+  build-release:
+    name: release build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --workspace --release
+
+  license-audit:
+    name: license audit (self)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Cargo metadata resolves every platform-specific dependency, including
+      # ones the Linux build does not download. Fetch the whole lockfile first
+      # so the audit can stay offline.
+      - run: cargo fetch --locked
+      - run: cargo run -p license-cli -- --path . check --format json > license-report.json
+      - run: cargo run -p license-cli -- --path . dependencies
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: license-report
+          path: license-report.json
+
+  contract-change:
+    name: contract change (trust boundary)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # Check out the PR head, not the synthetic merge commit. The base SHA is
+      # handled separately and never confused with the candidate HEAD.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Establish base and trust boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            echo "::error::No base SHA available; refusing to skip contract verification."
+            exit 1
+          fi
+          if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "::error::Base commit $BASE is not available locally."
+            exit 1
+          fi
+          HEAD_SHA="$(git rev-parse HEAD)"
+          echo "BASE_SHA=$BASE" >> "$GITHUB_ENV"
+          echo "CANDIDATE_HEAD=$HEAD_SHA" >> "$GITHUB_ENV"
+          if git cat-file -e "$BASE:license.contract.toml" 2>/dev/null; then
+            echo "BASE_HAS_CONTRACT=1" >> "$GITHUB_ENV"
+          else
+            echo "BASE_HAS_CONTRACT=0" >> "$GITHUB_ENV"
+          fi
+          # A contract that existed in history but is absent at base was
+          # deleted: that is not a bootstrap.
+          if [ "$(git rev-list "$BASE" -- license.contract.toml | head -1)" != "" ] \
+             && ! git cat-file -e "$BASE:license.contract.toml" 2>/dev/null; then
+            echo "::error::license.contract.toml existed in base history but is missing at $BASE; refusing to treat this as initial bootstrap."
+            exit 1
+          fi
+          if git cat-file -e "$BASE:crates/license-cli/Cargo.toml" 2>/dev/null; then
+            echo "TRUSTED_ANALYZER=base" >> "$GITHUB_ENV"
+          else
+            echo "TRUSTED_ANALYZER=none" >> "$GITHUB_ENV"
+          fi
+      - name: Build trusted analyzer from base
+        if: env.TRUSTED_ANALYZER == 'base'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git worktree add "$RUNNER_TEMP/trusted" "$BASE_SHA"
+          # Build from inside the trusted worktree: cargo/rustup read
+          # .cargo/config.toml and rust-toolchain.toml relative to the current
+          # directory. Running from the candidate checkout would let candidate
+          # configuration execute during the "trusted" build.
+          cd "$RUNNER_TEMP/trusted"
+          cargo build --manifest-path "$RUNNER_TEMP/trusted/Cargo.toml" -p license-cli --release
+          echo "TRUSTED_BIN=$RUNNER_TEMP/trusted/target/release/license-analyzer" >> "$GITHUB_ENV"
+      # Trusted verification runs BEFORE any candidate-built binary. Later
+      # candidate steps cannot change an already completed result.
+      - name: Contract change against trusted base
+        if: env.TRUSTED_ANALYZER == 'base'
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$TRUSTED_BIN" --path "$GITHUB_WORKSPACE" --base "$BASE_SHA" --head "$CANDIDATE_HEAD" check-contract-change
+      - name: Bootstrap approval and initial-contract check
+        if: env.TRUSTED_ANALYZER == 'none'
+        shell: bash
+        env:
+          BOOTSTRAP_APPROVED_HEAD: ${{ vars.LICENSE_ANALYZER_BOOTSTRAP_APPROVED_HEAD }}
+          OLD_BOOLEAN_APPROVAL: ${{ vars.LICENSE_ANALYZER_BOOTSTRAP_APPROVED }}
+        run: |
+          set -euo pipefail
+          if [ "${OLD_BOOLEAN_APPROVAL:-}" = "true" ]; then
+            echo "::error::The old boolean approval LICENSE_ANALYZER_BOOTSTRAP_APPROVED is not accepted. Use LICENSE_ANALYZER_BOOTSTRAP_APPROVED_HEAD with the full HEAD SHA."
+            exit 1
+          fi
+          if [ "$BASE_HAS_CONTRACT" != "0" ]; then
+            echo "::error::No trusted analyzer exists at the base commit, but the base already has a contract. Refusing to bootstrap over an existing contract."
+            exit 1
+          fi
+          if [ -z "${BOOTSTRAP_APPROVED_HEAD:-}" ]; then
+            echo "::error::No trusted analyzer exists at the base commit. Owner bootstrap approval is required: set repository variable LICENSE_ANALYZER_BOOTSTRAP_APPROVED_HEAD to the full candidate HEAD SHA after reviewing this PR."
+            exit 1
+          fi
+          echo "::warning::Bootstrap mode: the candidate-built analyzer is used ONLY for the initial contract, with owner approval bound to HEAD $BOOTSTRAP_APPROVED_HEAD. This is not a trusted-base verification."
+          cargo run -p license-cli -- --path . --base "$BASE_SHA" --head "$CANDIDATE_HEAD" --bootstrap-approved-head "$BOOTSTRAP_APPROVED_HEAD" check-contract-change
+      # Candidate functional verification is deliberately last. It is not a
+      # trust-boundary check and its result never clears a contract weakening.
+      - name: Candidate analyzer functional check
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo run -p license-cli -- --path . check --format json > candidate-report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: candidate-report
+          path: candidate-report.json
+
+  package:
+    name: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo package --workspace --list
+      - run: cargo run -p license-cli -- --path . package-audit
+      # Only the leaf crate can be dry-run before the others are published.
+      # Publishing is an owner decision.
+      - run: cargo publish -p license-core --dry-run --no-verify --allow-dirty
+
+  audit:
+    name: vulnerability audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}

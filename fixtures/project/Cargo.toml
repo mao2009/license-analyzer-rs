@@ -1,0 +1,13 @@
+[package]
+name = "fixture-project"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "license-analyzer fixture project"
+
+[dependencies]
+mit-dep = { path = "vendor/mit-dep" }
+gpl-dep = { path = "vendor/gpl-dep" }
+
+[dev-dependencies]
+dev-dep = { path = "vendor/dev-dep" }

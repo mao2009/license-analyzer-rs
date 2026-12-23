@@ -1,0 +1,443 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mao2009/license-analyzer-rs/schemas/report.schema.json",
+  "title": "license-analyzer report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tool",
+    "tool_version",
+    "status",
+    "analysis_scope",
+    "evidence",
+    "summary",
+    "diagnostics"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1"
+    },
+    "tool": {
+      "type": "string",
+      "const": "license-analyzer"
+    },
+    "tool_version": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "COMPLETE",
+        "ANALYSIS_INCOMPLETE",
+        "FAILED"
+      ]
+    },
+    "analysis_scope": {
+      "$ref": "#/$defs/scope"
+    },
+    "evidence": {
+      "$ref": "#/$defs/evidence"
+    },
+    "summary": {
+      "$ref": "#/$defs/summary"
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/diagnostic"
+      }
+    },
+    "details": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Command-specific detail payload (dependency graph, similarity report, provenance ledger, package audit). The common report fields stay at the top level."
+    }
+  },
+  "$defs": {
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "root"
+      ],
+      "properties": {
+        "root": {
+          "type": "string"
+        },
+        "included": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "excluded": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/scope_exclusion"
+          }
+        },
+        "analyzed_files": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "analyzed_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/scope_skip"
+          }
+        },
+        "unsupported": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unsupported_area"
+          }
+        },
+        "limits": {
+          "$ref": "#/$defs/scope_limits"
+        }
+      }
+    },
+    "scope_exclusion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pattern",
+        "reason",
+        "origin"
+      ],
+      "properties": {
+        "pattern": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "origin": {
+          "type": "string"
+        }
+      }
+    },
+    "scope_skip": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "reason"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "unsupported_area": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "area",
+        "reason"
+      ],
+      "properties": {
+        "area": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "scope_limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_file_bytes",
+        "max_files"
+      ],
+      "properties": {
+        "max_file_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_files": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "head_sha": {
+          "type": "string"
+        },
+        "worktree_dirty": {
+          "type": "boolean"
+        },
+        "contract_digest": {
+          "type": "string"
+        },
+        "input_digest": {
+          "type": "string"
+        },
+        "compared_ref": {
+          "type": "string"
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/tool_evidence"
+          }
+        },
+        "execution_failures": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/execution_failure"
+          }
+        },
+        "approval": {
+          "$ref": "#/$defs/approval_binding"
+        }
+      }
+    },
+    "tool_evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "status"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        }
+      }
+    },
+    "execution_failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tool",
+        "message"
+      ],
+      "properties": {
+        "tool": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "approval_binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "target_head",
+        "contract_digest",
+        "subject",
+        "approver",
+        "approver_role",
+        "conditions"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string"
+        },
+        "target_head": {
+          "type": "string"
+        },
+        "contract_digest": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "approver": {
+          "type": "string"
+        },
+        "approver_role": {
+          "type": "string"
+        },
+        "conditions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "diagnostics",
+        "merge_blockers",
+        "critical",
+        "major",
+        "medium",
+        "minor",
+        "info",
+        "by_id"
+      ],
+      "properties": {
+        "diagnostics": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "merge_blockers": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "critical": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "major": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "medium": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "minor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "info": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "by_id": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "location": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "end_line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "region": {
+          "type": "string"
+        }
+      }
+    },
+    "diagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "severity",
+        "disposition",
+        "title",
+        "message",
+        "location",
+        "detected",
+        "rationale"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^LIC[0-9]{3}$"
+        },
+        "severity": {
+          "enum": [
+            "INFO",
+            "MINOR",
+            "MEDIUM",
+            "MAJOR",
+            "CRITICAL"
+          ]
+        },
+        "disposition": {
+          "enum": [
+            "MERGE_BLOCKER",
+            "FOLLOW_UP",
+            "OPTIONAL"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "location": {
+          "$ref": "#/$defs/location"
+        },
+        "detected": {
+          "type": "string"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "conditions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unverified": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "suggestions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

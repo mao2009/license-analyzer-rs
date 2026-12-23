@@ -1,0 +1,83 @@
+schema_version = "1"
+name = "license-analyzer-rs"
+project_license = "MIT"
+exceptions = []
+approvals = []
+
+[policy]
+allowed = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unlicense",
+    "CC0-1.0",
+    "Unicode-3.0",
+]
+denied = [
+    "GPL-2.0-only",
+    "GPL-3.0-only",
+    "AGPL-3.0-only",
+]
+require_notice = false
+require_provenance = []
+allowed_origins = []
+allow_license_ref = false
+
+[[policy.conditional]]
+license = "MPL-2.0"
+conditions = [
+    "covered files' source is made available",
+    "modifications are documented",
+]
+obligations = [
+    "SOURCE_FILES",
+    "ATTRIBUTION",
+]
+
+[[policy.conditional]]
+license = "LGPL-2.1-only"
+conditions = ["dynamic linking only, or relinkable objects are provided"]
+obligations = [
+    "RELINK",
+    "SOURCE_FILES",
+]
+
+[[policy.conditional]]
+license = "LGPL-3.0-only"
+conditions = ["dynamic linking only, or relinkable objects are provided"]
+obligations = [
+    "RELINK",
+    "SOURCE_FILES",
+]
+
+[scope]
+include = []
+
+[[scope.exclude]]
+pattern = "target/**"
+reason = "build artifacts are not source"
+
+[evidence]
+require_head = true
+require_contract_digest = true
+require_tool_versions = true
+reject_stale_head = true
+
+[coverage]
+min_files = 10
+require_dependency_analysis = true
+require_provenance = false
+require_similarity = false
+max_unknown_license_files = 0
+
+[analysis]
+dependencies = true
+similarity = false
+similarity_references = []
+similarity_threshold_percent = 60
+header_scan_bytes = 16384
+
+[severity]

@@ -1,0 +1,27 @@
+[package]
+name = "license-cli"
+description = "Command line interface for license-analyzer-rs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "license-analyzer"
+path = "src/main.rs"
+
+[dependencies]
+license-core.workspace = true
+license-contract.workspace = true
+license-analyzer.workspace = true
+license-mcp.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+jsonschema.workspace = true

@@ -1,0 +1,10 @@
+{
+  "cases": [
+    {"file": "fixtures/licenses/MIT.txt", "ids": ["MIT"], "custom": [], "modified": false},
+    {"file": "fixtures/licenses/Apache-2.0-notice.txt", "ids": ["Apache-2.0"], "custom": [], "modified": false},
+    {"file": "fixtures/licenses/GPL-3.0-notice.txt", "ids": ["GPL-3.0-only"], "custom": [], "modified": false},
+    {"file": "fixtures/licenses/custom-commercial.txt", "ids": ["MIT"], "custom": ["COMMERCIAL_USE", "REDISTRIBUTION"], "modified": true},
+    {"file": "fixtures/licenses/unknown.txt", "ids": [], "custom": [], "modified": false},
+    {"file": "fixtures/licenses/dual-mit-apache.txt", "ids": ["Apache-2.0", "MIT"], "custom": [], "modified": false}
+  ]
+}

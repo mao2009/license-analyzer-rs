@@ -1,0 +1,16 @@
+[package]
+name = "license-mcp"
+description = "Read-only MCP server for license-analyzer-rs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+license-core.workspace = true
+license-contract.workspace = true
+license-analyzer.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

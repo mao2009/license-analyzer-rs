@@ -1,0 +1,8 @@
+# Owner review is required for the trust boundary and policy artifacts.
+/.github/                 @mao2009
+/license.contract.toml    @mao2009
+/provenance.toml          @mao2009
+/Cargo.toml               @mao2009
+/crates/license-contract/ @mao2009
+/crates/license-analyzer/ @mao2009
+/schemas/                 @mao2009

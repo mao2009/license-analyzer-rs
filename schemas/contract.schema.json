@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mao2009/license-analyzer-rs/schemas/contract.schema.json",
+  "title": "license contract (JSON representation; TOML is canonical)",
+  "description": "The canonical contract format is TOML (license.contract.toml). This schema documents the data model and can validate a TOML-to-JSON conversion.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "project_license", "policy", "scope", "exceptions", "evidence", "coverage", "analysis", "severity", "approvals"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "1"},
+    "name": {"type": ["string", "null"]},
+    "project_license": {"type": "string", "minLength": 1},
+    "policy": {"$ref": "#/$defs/policy"},
+    "scope": {"$ref": "#/$defs/scope"},
+    "exceptions": {"type": "array", "items": {"$ref": "#/$defs/exception"}},
+    "evidence": {"$ref": "#/$defs/evidence"},
+    "coverage": {"$ref": "#/$defs/coverage"},
+    "analysis": {"$ref": "#/$defs/analysis"},
+    "severity": {
+      "type": "object",
+      "additionalProperties": {"enum": ["CRITICAL", "MAJOR", "MEDIUM", "MINOR", "INFO"]}
+    },
+    "approvals": {"type": "array", "items": {"$ref": "#/$defs/approval"}}
+  },
+  "$defs": {
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["allowed", "denied", "conditional", "require_notice", "require_provenance", "allowed_origins", "allow_license_ref"],
+      "properties": {
+        "allowed": {"type": "array", "items": {"type": "string"}},
+        "denied": {"type": "array", "items": {"type": "string"}},
+        "conditional": {"type": "array", "items": {"$ref": "#/$defs/conditional"}},
+        "require_notice": {"type": "boolean"},
+        "require_provenance": {"type": "array", "items": {"type": "string"}},
+        "allowed_origins": {"type": "array", "items": {"type": "string"}},
+        "allow_license_ref": {"type": "boolean"}
+      }
+    },
+    "conditional": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["license", "conditions", "obligations"],
+      "properties": {
+        "license": {"type": "string"},
+        "conditions": {"type": "array", "items": {"type": "string"}},
+        "obligations": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["include", "exclude"],
+      "properties": {
+        "include": {"type": "array", "items": {"type": "string"}},
+        "exclude": {"type": "array", "items": {"$ref": "#/$defs/scope_exclude"}}
+      }
+    },
+    "scope_exclude": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pattern", "reason"],
+      "properties": {"pattern": {"type": "string"}, "reason": {"type": "string", "minLength": 1}}
+    },
+    "exception": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "license", "package", "path", "reason", "approval"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "license": {"type": ["string", "null"]},
+        "package": {"type": ["string", "null"]},
+        "path": {"type": ["string", "null"]},
+        "reason": {"type": "string", "minLength": 1},
+        "approval": {"oneOf": [{"$ref": "#/$defs/exception_approval"}, {"type": "null"}]},
+        "target_head": {"type": ["string", "null"]}
+      }
+    },
+    "exception_approval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["approver", "role", "reference", "conditions"],
+      "properties": {
+        "approver": {"type": "string", "minLength": 1},
+        "role": {"type": "string"},
+        "reference": {"type": ["string", "null"]},
+        "conditions": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["require_head", "require_contract_digest", "require_tool_versions", "reject_stale_head"],
+      "properties": {
+        "require_head": {"type": "boolean"},
+        "require_contract_digest": {"type": "boolean"},
+        "require_tool_versions": {"type": "boolean"},
+        "reject_stale_head": {"type": "boolean"}
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["min_files", "require_dependency_analysis", "require_provenance", "require_similarity", "max_unknown_license_files"],
+      "properties": {
+        "min_files": {"type": "integer", "minimum": 0},
+        "require_dependency_analysis": {"type": "boolean"},
+        "require_provenance": {"type": "boolean"},
+        "require_similarity": {"type": "boolean"},
+        "max_unknown_license_files": {"type": "integer", "minimum": 0}
+      }
+    },
+    "analysis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dependencies", "similarity", "similarity_references", "similarity_threshold_percent", "header_scan_bytes"],
+      "properties": {
+        "dependencies": {"type": "boolean"},
+        "similarity": {"type": "boolean"},
+        "similarity_references": {"type": "array", "items": {"type": "string"}},
+        "similarity_threshold_percent": {"type": "integer", "minimum": 0, "maximum": 100},
+        "header_scan_bytes": {"type": "integer", "minimum": 1}
+      }
+    },
+    "approval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "subject", "repository", "target_head", "contract_digest", "approver", "role", "conditions"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "subject": {"type": "string", "minLength": 1},
+        "repository": {"type": "string", "minLength": 1},
+        "target_head": {"type": "string", "pattern": "^[0-9a-fA-F]{7,64}$"},
+        "contract_digest": {"type": "string"},
+        "approver": {"type": "string", "minLength": 1},
+        "role": {"type": "string"},
+        "conditions": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  }
+}

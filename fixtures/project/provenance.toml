@@ -1,0 +1,26 @@
+schema_version = "1"
+
+[[entries]]
+id = "P-SRC"
+path = "src/lib.rs"
+kind = "own"
+license = "MIT"
+verification = "VERIFIED"
+evidence = ["authored in this repository"]
+
+[entries.approval]
+approver = "mao2009"
+role = "owner"
+
+[[entries]]
+id = "P-TABLE"
+path = "src/lib.rs"
+region = "TABLE constant"
+kind = "table_constant"
+license = "MIT"
+verification = "UNVERIFIED"
+
+[entries.origin]
+repository = "https://github.com/mao2009/license-analyzer-rs"
+commit = "0123456789abcdef"
+file = "fixtures/project/src/lib.rs"
