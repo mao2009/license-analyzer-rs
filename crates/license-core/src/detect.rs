@@ -482,41 +482,63 @@ fn find_phrase_line(text: &str, phrase: &str) -> Option<u32> {
     None
 }
 
-/// Extract `SPDX-License-Identifier:` / `SPDX-License-Expression:` headers from
-/// a source file or license file.
+/// Strip a leading comment prefix from a line, if present.
+fn strip_comment_prefix(line: &str) -> (&str, bool) {
+    let trimmed = line.trim_start();
+    for prefix in ["//", "/*", "*", "#", "--", "<!--", ";"] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return (rest.trim_start(), true);
+        }
+    }
+    (trimmed, false)
+}
+
+/// Extract `SPDX-License-Identifier:` / `SPDX-License-Expression:` headers.
+///
+/// The marker must be the first token of the (comment) line body. Prose that
+/// merely mentions the marker is ignored, and trailing inline comments are
+/// stripped. The expression itself is not validated here: the caller reports
+/// an invalid expression as `LIC011`.
 pub fn find_spdx_headers(text: &str) -> Vec<HeaderDeclaration> {
     let mut out = Vec::new();
     for (idx, line) in text.lines().enumerate() {
-        let lower = ascii_lower(line);
-        for marker in ["spdx-license-identifier:", "spdx-license-expression:"] {
-            if let Some(pos) = lower.find(marker) {
-                let raw_after = &line[pos + marker.len()..];
-                // Strip common comment terminators.
-                let expression = raw_after
-                    .trim()
-                    .trim_end_matches("*/")
-                    .trim_end_matches("-->")
-                    .trim()
-                    .to_string();
-                // Prose that mentions the marker (docs, string literals) is
-                // not a license header. A real header contains only SPDX
-                // expression characters.
-                let looks_like_expression = !expression.is_empty()
-                    && expression.chars().all(|c| {
-                        c.is_ascii_alphanumeric()
-                            || matches!(c, '-' | '.' | '+' | '(' | ')' | ' ' | ':')
-                    });
-                if looks_like_expression {
-                    out.push(HeaderDeclaration {
-                        expression,
-                        line: idx as u32 + 1,
-                        raw: line.trim().to_string(),
-                    });
-                }
+        let (body, _in_comment) = strip_comment_prefix(line);
+        let lower = ascii_lower(body);
+        let marker = ["spdx-license-identifier:", "spdx-license-expression:"]
+            .iter()
+            .find(|marker| lower.starts_with(*marker));
+        let Some(marker) = marker else {
+            continue;
+        };
+        let raw_after = &body[marker.len()..];
+        let mut expression = raw_after.trim().to_string();
+        for terminator in ["//", "*/", "-->"] {
+            if let Some(pos) = expression.find(terminator) {
+                expression.truncate(pos);
             }
+        }
+        let expression = expression.trim().trim_end_matches(';').trim().to_string();
+        if !expression.is_empty() {
+            out.push(HeaderDeclaration {
+                expression,
+                line: idx as u32 + 1,
+                raw: line.trim().to_string(),
+            });
         }
     }
     out
+}
+
+/// SPDX headers in source code: the marker must be in a comment line and be
+/// the first token of the comment body.
+pub fn find_spdx_headers_in_source(text: &str) -> Vec<HeaderDeclaration> {
+    find_spdx_headers(text)
+        .into_iter()
+        .filter(|h| {
+            let (_, in_comment) = strip_comment_prefix(&h.raw);
+            in_comment
+        })
+        .collect()
 }
 
 /// Extract license declarations from a Cargo manifest value.
@@ -604,25 +626,6 @@ pub fn looks_like_short_notice(text: &str) -> bool {
         && (normalized.contains("licensed under")
             || normalized.contains("spdx license identifier")
             || normalized.contains("all rights reserved"))
-}
-
-/// SPDX headers in source code: the marker must appear in a comment line.
-/// Prose and string literals are ignored by the expression-character filter in
-/// [`find_spdx_headers`] plus this comment check.
-pub fn find_spdx_headers_in_source(text: &str) -> Vec<HeaderDeclaration> {
-    find_spdx_headers(text)
-        .into_iter()
-        .filter(|h| {
-            let line = h.raw.trim_start();
-            line.starts_with("//")
-                || line.starts_with("/*")
-                || line.starts_with('*')
-                || line.starts_with('#')
-                || line.starts_with("--")
-                || line.starts_with("<!--")
-                || line.starts_with(';')
-        })
-        .collect()
 }
 
 /// Convenience for source headers: find the first SPDX expression in a text.
@@ -766,6 +769,23 @@ mod tests {
         assert_eq!(h[0].line, 1);
         let h = find_spdx_headers_in_source("/* SPDX-License-Identifier: GPL-3.0-only */");
         assert_eq!(h[0].expression, "GPL-3.0-only");
+    }
+
+    #[test]
+    fn header_marker_must_lead_the_comment() {
+        assert!(
+            find_spdx_headers_in_source("// See SPDX-License-Identifier: MIT for details")
+                .is_empty()
+        );
+        let h =
+            find_spdx_headers_in_source("// SPDX-License-Identifier: GPL-3.0-only // see COPYING");
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].expression, "GPL-3.0-only");
+        // A malformed but marker-leading header is returned so the caller can
+        // report LIC011 instead of silently ignoring it.
+        let h = find_spdx_headers_in_source("// SPDX-License-Identifier: MIT (see LICENSE)");
+        assert_eq!(h.len(), 1);
+        assert!(crate::spdx_expr::ParsedExpression::parse(&h[0].expression).is_err());
     }
 
     #[test]

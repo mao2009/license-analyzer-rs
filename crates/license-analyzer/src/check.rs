@@ -801,7 +801,7 @@ fn policy_term_class(contract: &Contract, id: &str) -> (u8, &'static str) {
     }
     if contract.policy.conditional.iter().any(|c| {
         ParsedExpression::parse(&c.license)
-            .map(|p| p.license_ids().contains(id))
+            .map(|p| p.license_ids().iter().any(|x| license_key(x) == key))
             .unwrap_or(false)
     }) {
         return (3, "CONDITIONAL");
@@ -1397,13 +1397,17 @@ fn contract_change_analysis(b: &mut OutcomeBuilder) {
     }
 }
 
-fn file_exception_applies(
+fn file_exception_check(
     contract: &Contract,
     path: &str,
     license_id: &str,
     head: Option<&str>,
-) -> Option<String> {
-    contract.exceptions.iter().find_map(|exception| {
+) -> (Option<String>, Option<String>) {
+    for exception in &contract.exceptions {
+        // Package-scoped exceptions do not suppress file-level findings.
+        if exception.package.is_some() {
+            continue;
+        }
         let path_ok = exception
             .path
             .as_ref()
@@ -1414,7 +1418,7 @@ fn file_exception_applies(
             })
             .unwrap_or(false);
         if !path_ok {
-            return None;
+            continue;
         }
         let license_ok = exception
             .license
@@ -1429,17 +1433,17 @@ fn file_exception_applies(
                     .unwrap_or(false)
             })
             .unwrap_or(true);
-        let head_ok = exception
-            .target_head
-            .as_ref()
-            .map(|t| head == Some(t.as_str()))
-            .unwrap_or(true);
-        if license_ok && head_ok {
-            Some(exception.id.clone())
-        } else {
-            None
+        if !license_ok {
+            continue;
         }
-    })
+        if let Some(target) = &exception.target_head {
+            if head != Some(target.as_str()) {
+                return (None, Some(exception.id.clone()));
+            }
+        }
+        return (Some(exception.id.clone()), None);
+    }
+    (None, None)
 }
 
 fn evaluate_file_policy(b: &mut OutcomeBuilder, scan: &ScanResult, contract: &Contract) {
@@ -1452,9 +1456,21 @@ fn evaluate_file_policy(b: &mut OutcomeBuilder, scan: &ScanResult, contract: &Co
         if !seen.insert((path.to_string(), license_id.to_string())) {
             return;
         }
-        if let Some(exception) =
-            file_exception_applies(contract, path, license_id, b.ctx.head.as_deref())
-        {
+        let (applied, stale) =
+            file_exception_check(contract, path, license_id, b.ctx.head.as_deref());
+        if let Some(exception) = stale {
+            b.add([Diagnostic::new(
+                "LIC062",
+                Severity::Major,
+                "File exception is bound to another HEAD",
+                format!("{path}: exception {exception} does not match the current HEAD"),
+            )
+            .at(Location::file(path))
+            .disposition(Disposition::FollowUp)
+            .detected(exception)
+            .rationale("A stale exception must not suppress a finding.")]);
+        }
+        if let Some(exception) = applied {
             let location = match line {
                 Some(line) => Location::at(path, line),
                 None => Location::file(path),
@@ -1542,6 +1558,49 @@ fn evaluate_file_policy(b: &mut OutcomeBuilder, scan: &ScanResult, contract: &Co
             .filter(|m| m.confidence != license_core::detect::Confidence::Low)
         {
             evaluate(b, &file.path, None, &m.id, "license text");
+        }
+    }
+    for file in &scan.license_files {
+        for expression in &file.header_expressions {
+            match ParsedExpression::parse(expression) {
+                Ok(expr) => {
+                    for term in expr.terms() {
+                        if term.is_license_ref {
+                            b.add([Diagnostic::new(
+                                "LIC014",
+                                Severity::Medium,
+                                "License file header uses a LicenseRef",
+                                format!("{}: {}", file.path, term.display()),
+                            )
+                            .at(Location::file(&file.path))
+                            .disposition(Disposition::FollowUp)
+                            .unverified("the referenced license text")]);
+                            continue;
+                        }
+                        evaluate(b, &file.path, None, &term.id, "license file header");
+                    }
+                    if expr.has_with() {
+                        b.add([Diagnostic::new(
+                            "LIC033",
+                            Severity::Info,
+                            "License file header has an unevaluated exception",
+                            format!("{}: {expression}", file.path),
+                        )
+                        .at(Location::file(&file.path))
+                        .disposition(Disposition::FollowUp)
+                        .rationale("The SPDX exception text was not evaluated.")
+                        .unverified("effect of the SPDX exception")]);
+                    }
+                }
+                Err(err) => b.add([Diagnostic::new(
+                    "LIC011",
+                    Severity::Major,
+                    "Invalid SPDX header in license file",
+                    format!("{}: {err}", file.path),
+                )
+                .at(Location::file(&file.path))
+                .disposition(Disposition::MergeBlocker)]),
+            }
         }
     }
     for header in &scan.source_headers {

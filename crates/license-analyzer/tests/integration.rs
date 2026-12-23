@@ -866,3 +866,70 @@ allowed = ["BSD-3-Clause"]
         .iter()
         .any(|d| { d.id == "LIC012" && d.title.contains("low-confidence") }));
 }
+
+#[test]
+fn file_level_policy_classifies_denied_not_covered_and_conditional() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("files");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::copy(
+        workspace_root().join("fixtures/licenses/MIT.txt"),
+        root.join("LICENSE"),
+    )
+    .unwrap();
+    for (name, id) in [
+        ("a.rs", "GPL-3.0-only"),
+        ("b.rs", "BSD-4-Clause"),
+        ("c.rs", "MPL-2.0"),
+        ("d.rs", "MIT"),
+    ] {
+        std::fs::write(
+            root.join("src").join(name),
+            format!("// SPDX-License-Identifier: {id}\nfn x() {{}}\n"),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        root.join("license.contract.toml"),
+        r#"
+schema_version = "1"
+project_license = "MIT"
+[policy]
+allowed = ["MIT"]
+denied = ["GPL-3.0-only"]
+[[policy.conditional]]
+license = "MPL-2.0"
+conditions = ["provide source"]
+obligations = ["SOURCE_FILES"]
+[analysis]
+dependencies = false
+[coverage]
+min_files = 1
+require_dependency_analysis = false
+"#,
+    )
+    .unwrap();
+    let outcome = run_check(AnalysisRequest {
+        root,
+        ..AnalysisRequest::default()
+    });
+    let find = |id: &str, path: &str| {
+        outcome
+            .report
+            .diagnostics
+            .iter()
+            .any(|d| d.id == id && d.location.path.as_deref() == Some(path))
+    };
+    assert!(find("LIC030", "src/a.rs"), "denied header not reported");
+    assert!(
+        find("LIC032", "src/b.rs"),
+        "not-covered header not reported"
+    );
+    assert!(
+        find("LIC031", "src/c.rs"),
+        "conditional header not reported"
+    );
+    assert!(!find("LIC030", "src/d.rs"));
+    assert!(!find("LIC032", "src/d.rs"));
+    assert!(!find("LIC031", "src/d.rs"));
+}
