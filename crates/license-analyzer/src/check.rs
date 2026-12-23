@@ -199,6 +199,13 @@ pub fn run_scan(request: AnalysisRequest) -> AnalysisOutcome {
     b.add(scan.diagnostics.clone());
     b.merge_scope(&scan.scope);
     b.input_digest = scan.input_digest.clone();
+    if scan
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC001" && d.severity >= Severity::Major)
+    {
+        b.incomplete = true;
+    }
     if scan.scope.analyzed_files == 0 {
         b.incomplete = true;
         b.add([Diagnostic::new(

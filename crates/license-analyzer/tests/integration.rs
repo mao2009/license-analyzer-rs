@@ -384,20 +384,27 @@ fn unreadable_subtree_is_not_a_pass() {
     std::fs::create_dir_all(&hidden).unwrap();
     std::fs::write(hidden.join("GPL.txt"), "GNU General Public License").unwrap();
     std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let permissions_enforced = std::fs::read_dir(&hidden).is_err();
     let outcome = run_scan(request(root.clone()));
     std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if !permissions_enforced {
+        eprintln!("skipping: running as root or permissions not enforced");
+        return;
+    }
     let scan = outcome.scan.unwrap();
-    let had_walk_error = scan
+    assert!(scan
         .scope
         .skipped
         .iter()
-        .any(|s| s.reason.starts_with("walk error"));
-    if had_walk_error {
-        assert!(scan
-            .diagnostics
-            .iter()
-            .any(|d| d.id == "LIC001" && d.severity == Severity::Major));
-    }
+        .any(|s| s.reason.starts_with("walk error")));
+    assert!(scan
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC001" && d.severity == Severity::Major));
+    assert_eq!(
+        outcome.report.status,
+        license_core::diagnostic::AnalysisStatus::AnalysisIncomplete
+    );
 }
 
 #[test]
