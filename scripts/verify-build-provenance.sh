@@ -81,6 +81,22 @@ case "$OUT" in *"dirty true"*) ;; *) fail "dirty worktree reported as clean: $OU
 git checkout -q -- crates/license-core/src/lib.rs
 rm -f untracked.txt
 
+echo "== untracked-only change is detected"
+build "$PROJECT"
+OUT=$(version)
+echo "$OUT"
+case "$OUT" in *"dirty false"*) ;; *) fail "clean tree not reported clean: $OUT" ;; esac
+echo "only untracked" >untracked-only.txt
+build "$PROJECT"
+OUT=$(version)
+echo "$OUT"
+case "$OUT" in *"dirty true"*) ;; *) fail "untracked-only change not detected: $OUT" ;; esac
+rm -f untracked-only.txt
+build "$PROJECT"
+OUT=$(version)
+echo "$OUT"
+case "$OUT" in *"dirty false"*) ;; *) fail "clean tree not detected after removing the file: $OUT" ;; esac
+
 echo "== detached HEAD"
 git checkout -q --detach
 build "$PROJECT"

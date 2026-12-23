@@ -12,10 +12,11 @@
 //! - Every input that can change HEAD or the index is declared with
 //!   `rerun-if-changed`, so a rebuild after a commit/checkout updates the
 //!   embedded commit without `cargo clean`.
-//! - The dirty flag is a snapshot taken when the build script runs. Cargo
-//!   reruns it for git metadata and package source changes; an untracked file
-//!   that changes nothing else can leave a stale `dirty false`. Consumers that
-//!   need certainty pin the binary SHA-256 (see the RePlay3DO license gate).
+//! - The dirty flag is a snapshot taken when the build script runs.
+//!   `scripts/verify-build-provenance.sh` covers tracked and untracked
+//!   worktree changes, but a stale value cannot be excluded in every case;
+//!   consumers that need certainty pin the binary SHA-256 (see the RePlay3DO
+//!   license gate).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
