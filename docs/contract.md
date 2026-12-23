@@ -123,11 +123,36 @@ Approvals are bound to:
 - `approver` and `role` (`owner` or `legal`)
 - optional `conditions`
 
-An approval whose HEAD does not match the candidate HEAD, or whose digest does not
-match the candidate contract, is rejected. The candidate HEAD must extend the approved
-`target_head` prefix (a short caller-supplied HEAD cannot satisfy a longer target), and
-the approval repository is compared with the repository's `origin` remote URL. Without
-a known origin, approvals cannot be verified. An AI cannot approve its own change.
+Approvals declared inside the candidate contract are **not trusted**. They are reported
+as `CONTRACT_APPROVAL_UNVERIFIED` and never clear a weakening blocker.
+
+Trusted evidence is supplied separately with `--approval-evidence <FILE>` (JSON, see
+below). The file must be outside the candidate worktree; evidence committed by the
+candidate is rejected. An approval whose HEAD does not match the candidate HEAD, or
+whose digest does not match the candidate contract, is rejected. HEAD binding is exact:
+the evidence `target_head` must be the full 40/64 hex SHA. The approval repository is
+compared with the repository's `origin` remote URL; without a known origin approvals
+cannot be verified. An AI cannot approve its own change. Wildcard (`*`) approvals are
+accepted but flagged as unscoped.
+
+```json
+{
+  "schema_version": "1",
+  "source": "github-reviews",
+  "repository": "https://github.com/mao2009/license-analyzer-rs",
+  "target_head": "0123456789abcdef0123456789abcdef01234567",
+  "contract_digest": "sha256:...",
+  "approvals": [
+    {"id": "AP-1", "subject": "license:GPL-2.0-only", "approver": "owner", "role": "owner", "conditions": []}
+  ]
+}
+```
+
+The evidence file is an exchange format, not an authentication scheme. Its trust comes
+from the workflow that produces it outside the candidate checkout (for example, a
+protected-branch workflow reading GitHub review state via the API). This project does
+not implement its own PKI, signatures or identity provider. In MCP there is no tool that
+accepts approval evidence, so MCP runs always treat approvals as unverified.
 
 ## Digest
 

@@ -5,8 +5,9 @@
 //! weakening must be matched by an owner approval bound to the candidate HEAD
 //! and the policy digest.
 
+use crate::approval::{TrustedApproval, TrustedApprovalDocument};
 use crate::load::{contract_digest, ContractError};
-use crate::model::{Contract, ContractApproval};
+use crate::model::Contract;
 use license_core::diagnostic::Severity;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -40,18 +41,20 @@ pub struct ContractChange {
     pub approved: bool,
     pub approval_id: Option<String>,
     pub approval_problem: Option<String>,
+    #[serde(default)]
+    pub approval_wildcard: bool,
+    #[serde(default)]
+    pub approval_conditions: Vec<String>,
 }
 
 impl ContractChange {
     pub fn is_blocking(&self) -> bool {
-        let needs_approval = self.weakening || self.category == ChangeCategory::Approval;
-        if !needs_approval {
-            return false;
-        }
-        match self.severity {
-            Severity::Critical | Severity::Major | Severity::Medium => !self.approved,
-            _ => false,
-        }
+        self.weakening
+            && matches!(
+                self.severity,
+                Severity::Critical | Severity::Major | Severity::Medium
+            )
+            && !self.approved
     }
 }
 
@@ -65,38 +68,16 @@ pub struct ContractDiff {
     pub approved_weakenings: usize,
 }
 
-fn normalize_repository(repo: &str) -> String {
-    let mut r = repo.trim().to_ascii_lowercase();
-    if let Some(rest) = r.strip_prefix("git@github.com:") {
-        r = format!("https://github.com/{rest}");
-    }
-    r = r.trim_end_matches(".git").trim_end_matches('/').to_string();
-    r
-}
-
 fn approval_problem(
-    approval: &ContractApproval,
+    approval: &TrustedApproval,
+    trusted: &TrustedApprovalDocument,
     candidate: &Contract,
     head: Option<&str>,
     repository: Option<&str>,
 ) -> Option<String> {
-    if approval.repository.trim().is_empty() {
-        return Some("approval has no repository".into());
-    }
-    match repository {
-        None => {
-            return Some(
-                "repository identity is unknown; approval binding cannot be verified".into(),
-            )
-        }
-        Some(actual) => {
-            if normalize_repository(&approval.repository) != normalize_repository(actual) {
-                return Some(format!(
-                    "approval is bound to repository '{}' but the analysis is for '{}'",
-                    approval.repository, actual
-                ));
-            }
-        }
+    let digest = contract_digest(candidate);
+    if let Err(problem) = trusted.check_binding(repository, head, &digest) {
+        return Some(problem);
     }
     let role = approval.role.to_ascii_lowercase();
     if role != "owner" && role != "legal" {
@@ -104,9 +85,6 @@ fn approval_problem(
             "role '{}' cannot approve a contract weakening",
             approval.role
         ));
-    }
-    if approval.approver.trim().is_empty() {
-        return Some("approval has no approver".into());
     }
     let approver = approval.approver.to_ascii_lowercase();
     if ["ai", "agent", "assistant", "bot", "automation"]
@@ -118,47 +96,7 @@ fn approval_problem(
             approval.approver
         ));
     }
-    match head {
-        None => {
-            return Some("candidate HEAD is unknown; approval binding cannot be verified".into())
-        }
-        Some(head) => {
-            let target = approval.target_head.to_ascii_lowercase();
-            let head = head.to_ascii_lowercase();
-            let head_valid = head.len() >= 7 && head.chars().all(|c| c.is_ascii_hexdigit());
-            let target_valid = target.len() >= 7 && target.chars().all(|c| c.is_ascii_hexdigit());
-            // Only the candidate HEAD may extend the approved target prefix;
-            // a short caller-supplied HEAD must not match a longer approval.
-            if !head_valid || !target_valid || !head.starts_with(&target) {
-                return Some(format!(
-                    "approval targets HEAD {target} but the candidate is {head}"
-                ));
-            }
-        }
-    }
-    let expected = contract_digest(candidate);
-    let given = approval
-        .contract_digest
-        .trim()
-        .strip_prefix("sha256:")
-        .unwrap_or(approval.contract_digest.trim())
-        .to_ascii_lowercase();
-    let expected_hex = expected.strip_prefix("sha256:").unwrap_or(&expected);
-    if given != expected_hex {
-        return Some(format!(
-            "approval contract_digest does not match the candidate policy digest ({expected})"
-        ));
-    }
     None
-}
-
-fn find_approval<'a>(
-    approvals: &'a [ContractApproval],
-    subject: &str,
-) -> Option<&'a ContractApproval> {
-    approvals
-        .iter()
-        .find(|a| a.subject == subject || a.subject == "*")
 }
 
 struct Builder<'a> {
@@ -166,6 +104,7 @@ struct Builder<'a> {
     candidate: &'a Contract,
     head: Option<&'a str>,
     repository: Option<&'a str>,
+    trusted: Option<&'a TrustedApprovalDocument>,
 }
 
 impl<'a> Builder<'a> {
@@ -185,16 +124,40 @@ impl<'a> Builder<'a> {
         let mut approved = false;
         let mut approval_id = None;
         let mut problem = None;
+        let mut wildcard = false;
+        let mut approval_conditions = Vec::new();
         if weakening {
-            match find_approval(&self.candidate.approvals, &subject) {
-                Some(approval) => {
-                    approval_id = Some(approval.id.clone());
-                    match approval_problem(approval, self.candidate, self.head, self.repository) {
-                        None => approved = true,
-                        Some(p) => problem = Some(p),
+            match self.trusted {
+                None => {
+                    problem = Some(
+                        "no trusted approval evidence supplied; approvals declared inside the candidate contract are not trusted"
+                            .into(),
+                    )
+                }
+                Some(trusted) => {
+                    match trusted
+                        .approvals
+                        .iter()
+                        .find(|a| a.subject == subject || a.subject == "*")
+                    {
+                        Some(approval) => {
+                            approval_id = Some(approval.id.clone());
+                            wildcard = approval.subject == "*";
+                            approval_conditions = approval.conditions.clone();
+                            match approval_problem(
+                                approval,
+                                trusted,
+                                self.candidate,
+                                self.head,
+                                self.repository,
+                            ) {
+                                None => approved = true,
+                                Some(p) => problem = Some(p),
+                            }
+                        }
+                        None => problem = Some("no trusted owner approval for this change".into()),
                     }
                 }
-                None => problem = Some("no owner approval for this change".into()),
             }
         }
         self.changes.push(ContractChange {
@@ -209,6 +172,8 @@ impl<'a> Builder<'a> {
             approved,
             approval_id,
             approval_problem: problem,
+            approval_wildcard: wildcard,
+            approval_conditions,
         });
     }
 }
@@ -229,12 +194,14 @@ pub fn compare_contracts(
     candidate: &Contract,
     head: Option<&str>,
     repository: Option<&str>,
+    trusted: Option<&TrustedApprovalDocument>,
 ) -> ContractDiff {
     let mut b = Builder {
         changes: Vec::new(),
         candidate,
         head,
         repository,
+        trusted,
     };
 
     if base.project_license != candidate.project_license {
@@ -326,6 +293,21 @@ pub fn compare_contracts(
                 true,
             ),
             Some(cand_cond) => {
+                if base_cond.license != cand_cond.license {
+                    b.push(
+                        "CONTRACT_CONDITIONAL_LICENSE_CHANGED",
+                        ChangeCategory::LicensePolicy,
+                        Severity::Major,
+                        format!("license:{}", base_cond.license),
+                        format!(
+                            "conditional license expression changed from '{}' to '{}'",
+                            base_cond.license, cand_cond.license
+                        ),
+                        Some(base_cond.license.clone()),
+                        Some(cand_cond.license.clone()),
+                        true,
+                    );
+                }
                 let base_conditions: BTreeSet<&String> = base_cond.conditions.iter().collect();
                 let cand_conditions: BTreeSet<&String> = cand_cond.conditions.iter().collect();
                 if !base_conditions.is_subset(&cand_conditions) {
@@ -422,6 +404,18 @@ pub fn compare_contracts(
         &base.policy.allowed_origins,
         &candidate.policy.allowed_origins,
     );
+    if !base.policy.allowed_origins.is_empty() && candidate.policy.allowed_origins.is_empty() {
+        b.push(
+            "CONTRACT_ORIGIN_ALLOWLIST_REMOVED",
+            ChangeCategory::LicensePolicy,
+            Severity::Major,
+            "policy:allowed-origins",
+            "the origin allowlist was removed entirely; every origin is now permitted",
+            Some(base.policy.allowed_origins.join(", ")),
+            Some(String::new()),
+            true,
+        );
+    }
     for origin in added {
         b.push(
             "CONTRACT_ORIGIN_ALLOWED",
@@ -755,20 +749,23 @@ pub fn compare_contracts(
         }
     }
 
-    // Approval binding problems are reported even without a matching change.
+    // Approvals written inside the candidate contract are declarations, not
+    // trusted evidence. They are always reported as unverified and never clear
+    // a weakening.
     for approval in &candidate.approvals {
-        if let Some(problem) = approval_problem(approval, candidate, head, repository) {
-            b.push(
-                "CONTRACT_APPROVAL_INVALID",
-                ChangeCategory::Approval,
-                Severity::Critical,
-                format!("approval:{}", approval.id),
-                format!("approval '{}' is not usable: {problem}", approval.id),
-                None,
-                Some(approval.target_head.clone()),
-                false,
-            );
-        }
+        b.push(
+            "CONTRACT_APPROVAL_UNVERIFIED",
+            ChangeCategory::Approval,
+            Severity::Medium,
+            format!("approval:{}", approval.id),
+            format!(
+                "approval '{}' is declared inside the candidate contract and has no trusted external evidence",
+                approval.id
+            ),
+            None,
+            Some(approval.target_head.clone()),
+            false,
+        );
     }
 
     let weakening = b.changes.iter().any(|c| c.weakening);
@@ -797,17 +794,22 @@ impl ContractDiff {
             .map(|change| {
                 let disposition = if change.is_blocking() {
                     Disposition::MergeBlocker
-                } else if change.weakening {
+                } else if change.weakening || change.category == ChangeCategory::Approval {
                     Disposition::FollowUp
                 } else {
                     Disposition::Optional
                 };
+                let diag_id = if change.is_blocking() {
+                    "LIC061"
+                } else if change.category == ChangeCategory::Approval
+                    || change.approval_problem.is_some()
+                {
+                    "LIC062"
+                } else {
+                    "LIC064"
+                };
                 let mut d = Diagnostic::new(
-                    if change.is_blocking() {
-                        "LIC061"
-                    } else {
-                        "LIC064"
-                    },
+                    diag_id,
                     change.severity,
                     format!("Contract change: {}", change.id),
                     change.description.clone(),
@@ -827,6 +829,14 @@ impl ContractDiff {
                 }
                 if let Some(id) = &change.approval_id {
                     d = d.evidence(format!("approval:{id}"));
+                }
+                if change.approval_wildcard {
+                    d = d
+                        .unverified("wildcard approval: it is not scoped to a single subject")
+                        .condition("prefer a subject-specific approval");
+                }
+                for condition in &change.approval_conditions {
+                    d = d.condition(format!("approval condition: {condition}"));
                 }
                 d
             })
@@ -852,19 +862,45 @@ pub fn assert_base_digest(diff: &ContractDiff, expected: &str) -> Result<(), Con
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::approval::TrustedApproval;
     use crate::load::{contract_digest, default_contract};
     use crate::model::{ContractApproval, ScopeExclude};
-    use license_core::diagnostic::Severity;
 
     const HEAD: &str = "abcdef1234567890abcdef1234567890abcdef12";
+    const REPO: &str = "https://github.com/mao2009/license-analyzer-rs";
 
-    fn diff(base: &Contract, candidate: &Contract, head: Option<&str>) -> ContractDiff {
-        compare_contracts(
-            base,
-            candidate,
-            head,
-            Some("https://github.com/mao2009/license-analyzer-rs"),
-        )
+    fn evidence(
+        candidate: &Contract,
+        head: &str,
+        approvals: Vec<TrustedApproval>,
+    ) -> TrustedApprovalDocument {
+        TrustedApprovalDocument {
+            schema_version: "1".into(),
+            source: "test".into(),
+            repository: REPO.into(),
+            target_head: head.into(),
+            contract_digest: contract_digest(candidate),
+            approvals,
+        }
+    }
+
+    fn owner(subject: &str) -> TrustedApproval {
+        TrustedApproval {
+            id: "AP-1".into(),
+            subject: subject.into(),
+            approver: "mao2009".into(),
+            role: "owner".into(),
+            conditions: vec![],
+        }
+    }
+
+    fn compare(
+        base: &Contract,
+        candidate: &Contract,
+        head: Option<&str>,
+        trusted: Option<&TrustedApprovalDocument>,
+    ) -> ContractDiff {
+        compare_contracts(base, candidate, head, Some(REPO), trusted)
     }
 
     #[test]
@@ -872,7 +908,7 @@ mod tests {
         let base = default_contract();
         let mut candidate = base.clone();
         candidate.policy.denied.retain(|l| l != "GPL-3.0-only");
-        let d = diff(&base, &candidate, Some(HEAD));
+        let d = compare(&base, &candidate, Some(HEAD), None);
         assert!(d.weakening);
         assert!(d.merge_blockers >= 1);
         let change = d
@@ -889,8 +925,7 @@ mod tests {
         let base = default_contract();
         let mut candidate = base.clone();
         candidate.policy.allowed.push("GPL-2.0-only".into());
-        let d = diff(&base, &candidate, Some(HEAD));
-        assert!(d.merge_blockers >= 1);
+        assert!(compare(&base, &candidate, Some(HEAD), None).merge_blockers >= 1);
     }
 
     #[test]
@@ -901,7 +936,7 @@ mod tests {
             pattern: "vendor/**".into(),
             reason: "test".into(),
         });
-        let d = diff(&base, &candidate, Some(HEAD));
+        let d = compare(&base, &candidate, Some(HEAD), None);
         assert!(d
             .changes
             .iter()
@@ -914,7 +949,7 @@ mod tests {
         base.severity.insert("LIC010".into(), "MAJOR".into());
         let mut candidate = base.clone();
         candidate.severity.insert("LIC010".into(), "MINOR".into());
-        let d = diff(&base, &candidate, Some(HEAD));
+        let d = compare(&base, &candidate, Some(HEAD), None);
         assert!(d
             .changes
             .iter()
@@ -922,128 +957,11 @@ mod tests {
     }
 
     #[test]
-    fn owner_approval_bound_to_head_and_digest_clears_blocker() {
-        let base = default_contract();
-        let mut candidate = base.clone();
-        candidate.policy.allowed.push("GPL-2.0-only".into());
-        let digest = contract_digest(&candidate);
-        candidate.approvals.push(ContractApproval {
-            id: "AP-1".into(),
-            subject: "license:GPL-2.0-only".into(),
-            repository: "https://github.com/mao2009/license-analyzer-rs".into(),
-            target_head: HEAD.into(),
-            contract_digest: digest,
-            approver: "mao2009".into(),
-            role: "owner".into(),
-            conditions: vec![],
-        });
-        let d = diff(&base, &candidate, Some(HEAD));
-        let change = d
-            .changes
-            .iter()
-            .find(|c| c.id == "CONTRACT_ALLOWED_LICENSE_ADDED")
-            .unwrap();
-        assert!(change.approved);
-        assert_eq!(d.merge_blockers, 0);
-    }
-
-    #[test]
-    fn approval_for_other_head_is_rejected() {
-        let base = default_contract();
-        let mut candidate = base.clone();
-        candidate.policy.allowed.push("GPL-2.0-only".into());
-        let digest = contract_digest(&candidate);
-        candidate.approvals.push(ContractApproval {
-            id: "AP-1".into(),
-            subject: "license:GPL-2.0-only".into(),
-            repository: "https://github.com/mao2009/license-analyzer-rs".into(),
-            target_head: "1111111111111111111111111111111111111111".into(),
-            contract_digest: digest,
-            approver: "mao2009".into(),
-            role: "owner".into(),
-            conditions: vec![],
-        });
-        let d = diff(&base, &candidate, Some(HEAD));
-        assert!(d.merge_blockers >= 1);
-        assert!(d
-            .changes
-            .iter()
-            .any(|c| c.id == "CONTRACT_APPROVAL_INVALID"));
-    }
-
-    #[test]
-    fn approval_without_head_is_unverifiable() {
-        let base = default_contract();
-        let mut candidate = base.clone();
-        candidate.policy.allowed.push("GPL-2.0-only".into());
-        let digest = contract_digest(&candidate);
-        candidate.approvals.push(ContractApproval {
-            id: "AP-1".into(),
-            subject: "license:GPL-2.0-only".into(),
-            repository: "https://github.com/mao2009/license-analyzer-rs".into(),
-            target_head: HEAD.into(),
-            contract_digest: digest,
-            approver: "mao2009".into(),
-            role: "owner".into(),
-            conditions: vec![],
-        });
-        let d = diff(&base, &candidate, None);
-        assert!(d.merge_blockers >= 1);
-    }
-
-    #[test]
-    fn strengthening_changes_are_not_blocking() {
-        let base = default_contract();
-        let mut candidate = base.clone();
-        candidate.policy.denied.push("AGPL-3.0-only".into());
-        candidate.scope.exclude.clear();
-        let d = diff(&base, &candidate, Some(HEAD));
-        assert!(!d.weakening);
-        assert_eq!(d.merge_blockers, 0);
-    }
-
-    #[test]
-    fn identical_contracts_have_no_changes() {
-        let base = default_contract();
-        let d = diff(&base, &base, Some(HEAD));
-        assert!(d.changes.is_empty());
-        assert_eq!(d.merge_blockers, 0);
-    }
-}
-
-#[cfg(test)]
-mod regression_tests {
-    use super::*;
-    use crate::load::{contract_digest, default_contract};
-    use crate::model::ContractApproval;
-
-    const HEAD: &str = "abcdef1234567890abcdef1234567890abcdef12";
-    const REPO: &str = "https://github.com/mao2009/license-analyzer-rs";
-
-    fn approval(
-        candidate: &Contract,
-        subject: &str,
-        target_head: &str,
-        repository: &str,
-    ) -> ContractApproval {
-        ContractApproval {
-            id: "AP-1".into(),
-            subject: subject.into(),
-            repository: repository.into(),
-            target_head: target_head.into(),
-            contract_digest: contract_digest(candidate),
-            approver: "mao2009".into(),
-            role: "owner".into(),
-            conditions: vec![],
-        }
-    }
-
-    #[test]
     fn added_severity_override_is_weakening() {
         let base = default_contract();
         let mut candidate = base.clone();
         candidate.severity.insert("LIC050".into(), "INFO".into());
-        let d = compare_contracts(&base, &candidate, Some(HEAD), Some(REPO));
+        let d = compare(&base, &candidate, Some(HEAD), None);
         let change = d
             .changes
             .iter()
@@ -1054,34 +972,152 @@ mod regression_tests {
     }
 
     #[test]
-    fn approval_from_another_repository_is_rejected() {
+    fn trusted_owner_approval_bound_to_head_and_digest_clears_blocker() {
         let base = default_contract();
         let mut candidate = base.clone();
         candidate.policy.allowed.push("GPL-2.0-only".into());
-        candidate.approvals.push(approval(
-            &candidate,
-            "license:GPL-2.0-only",
-            HEAD,
-            "https://github.com/someone/other-repo",
-        ));
-        let d = compare_contracts(&base, &candidate, Some(HEAD), Some(REPO));
+        let trusted = evidence(&candidate, HEAD, vec![owner("license:GPL-2.0-only")]);
+        let d = compare(&base, &candidate, Some(HEAD), Some(&trusted));
+        let change = d
+            .changes
+            .iter()
+            .find(|c| c.id == "CONTRACT_ALLOWED_LICENSE_ADDED")
+            .unwrap();
+        assert!(change.approved);
+        assert_eq!(d.merge_blockers, 0);
+    }
+
+    #[test]
+    fn candidate_self_approval_does_not_clear_blocker() {
+        let base = default_contract();
+        let mut candidate = base.clone();
+        candidate.policy.allowed.push("GPL-2.0-only".into());
+        candidate.approvals.push(ContractApproval {
+            id: "SELF".into(),
+            subject: "license:GPL-2.0-only".into(),
+            repository: REPO.into(),
+            target_head: HEAD.into(),
+            contract_digest: contract_digest(&candidate),
+            approver: "mao2009".into(),
+            role: "owner".into(),
+            conditions: vec![],
+        });
+        let d = compare(&base, &candidate, Some(HEAD), None);
+        let change = d
+            .changes
+            .iter()
+            .find(|c| c.id == "CONTRACT_ALLOWED_LICENSE_ADDED")
+            .unwrap();
+        assert!(!change.approved);
+        assert!(d.merge_blockers >= 1);
         assert!(d
             .changes
             .iter()
-            .any(|c| c.id == "CONTRACT_APPROVAL_INVALID"));
+            .any(|c| c.id == "CONTRACT_APPROVAL_UNVERIFIED"));
+    }
+
+    #[test]
+    fn human_like_candidate_approver_does_not_clear_blocker() {
+        let base = default_contract();
+        let mut candidate = base.clone();
+        candidate.policy.allowed.push("GPL-2.0-only".into());
+        candidate.approvals.push(ContractApproval {
+            id: "FORGED".into(),
+            subject: "*".into(),
+            repository: REPO.into(),
+            target_head: HEAD.into(),
+            contract_digest: contract_digest(&candidate),
+            approver: "A. Human Owner".into(),
+            role: "owner".into(),
+            conditions: vec![],
+        });
+        let d = compare(&base, &candidate, Some(HEAD), None);
         assert!(d.merge_blockers >= 1);
     }
 
     #[test]
-    fn short_head_does_not_satisfy_longer_approval_target() {
+    fn trusted_role_spoofing_is_rejected() {
         let base = default_contract();
         let mut candidate = base.clone();
         candidate.policy.allowed.push("GPL-2.0-only".into());
-        candidate
-            .approvals
-            .push(approval(&candidate, "license:GPL-2.0-only", HEAD, REPO));
-        let short_head = &HEAD[..7];
-        let d = compare_contracts(&base, &candidate, Some(short_head), Some(REPO));
+        let mut approval = owner("license:GPL-2.0-only");
+        approval.role = "contributor".into();
+        let trusted = evidence(&candidate, HEAD, vec![approval]);
+        let d = compare(&base, &candidate, Some(HEAD), Some(&trusted));
+        assert!(d.merge_blockers >= 1);
+    }
+
+    #[test]
+    fn wildcard_approval_is_accepted_but_flagged() {
+        let base = default_contract();
+        let mut candidate = base.clone();
+        candidate.policy.allowed.push("GPL-2.0-only".into());
+        let trusted = evidence(&candidate, HEAD, vec![owner("*")]);
+        let d = compare(&base, &candidate, Some(HEAD), Some(&trusted));
+        let change = d
+            .changes
+            .iter()
+            .find(|c| c.id == "CONTRACT_ALLOWED_LICENSE_ADDED")
+            .unwrap();
+        assert!(change.approved);
+        assert!(change.approval_wildcard);
+        assert_eq!(d.merge_blockers, 0);
+    }
+
+    #[test]
+    fn short_candidate_head_is_rejected() {
+        let base = default_contract();
+        let mut candidate = base.clone();
+        candidate.policy.allowed.push("GPL-2.0-only".into());
+        let trusted = evidence(&candidate, HEAD, vec![owner("license:GPL-2.0-only")]);
+        let short = &HEAD[..7];
+        let d = compare(&base, &candidate, Some(short), Some(&trusted));
+        assert!(d.merge_blockers >= 1);
+    }
+
+    #[test]
+    fn approval_for_other_head_is_rejected() {
+        let base = default_contract();
+        let mut candidate = base.clone();
+        candidate.policy.allowed.push("GPL-2.0-only".into());
+        let trusted = evidence(
+            &candidate,
+            "1111111111111111111111111111111111111111",
+            vec![owner("license:GPL-2.0-only")],
+        );
+        let d = compare(&base, &candidate, Some(HEAD), Some(&trusted));
+        assert!(d.merge_blockers >= 1);
+    }
+
+    #[test]
+    fn approval_from_another_repository_is_rejected() {
+        let base = default_contract();
+        let mut candidate = base.clone();
+        candidate.policy.allowed.push("GPL-2.0-only".into());
+        let mut trusted = evidence(&candidate, HEAD, vec![owner("license:GPL-2.0-only")]);
+        trusted.repository = "https://github.com/someone/other-repo".into();
+        let d = compare(&base, &candidate, Some(HEAD), Some(&trusted));
+        assert!(d.merge_blockers >= 1);
+    }
+
+    #[test]
+    fn approval_for_other_digest_is_rejected() {
+        let base = default_contract();
+        let mut candidate = base.clone();
+        candidate.policy.allowed.push("GPL-2.0-only".into());
+        let mut trusted = evidence(&candidate, HEAD, vec![owner("license:GPL-2.0-only")]);
+        trusted.contract_digest = format!("sha256:{}", "0".repeat(64));
+        let d = compare(&base, &candidate, Some(HEAD), Some(&trusted));
+        assert!(d.merge_blockers >= 1);
+    }
+
+    #[test]
+    fn approval_without_head_is_unverifiable() {
+        let base = default_contract();
+        let mut candidate = base.clone();
+        candidate.policy.allowed.push("GPL-2.0-only".into());
+        let trusted = evidence(&candidate, HEAD, vec![owner("license:GPL-2.0-only")]);
+        let d = compare(&base, &candidate, None, Some(&trusted));
         assert!(d.merge_blockers >= 1);
     }
 
@@ -1090,13 +1126,100 @@ mod regression_tests {
         let base = default_contract();
         let mut candidate = base.clone();
         candidate.policy.allowed.push("GPL-2.0-only".into());
-        candidate
-            .approvals
-            .push(approval(&candidate, "license:GPL-2.0-only", HEAD, REPO));
-        let d = compare_contracts(&base, &candidate, Some(HEAD), None);
+        let trusted = evidence(&candidate, HEAD, vec![owner("license:GPL-2.0-only")]);
+        let d = compare_contracts(&base, &candidate, Some(HEAD), None, Some(&trusted));
+        assert!(d.merge_blockers >= 1);
+    }
+
+    #[test]
+    fn strengthening_changes_are_not_blocking() {
+        let base = default_contract();
+        let mut candidate = base.clone();
+        candidate.policy.denied.push("AGPL-3.0-only".into());
+        candidate.scope.exclude.clear();
+        let d = compare(&base, &candidate, Some(HEAD), None);
+        assert!(!d.weakening);
+        assert_eq!(d.merge_blockers, 0);
+    }
+
+    #[test]
+    fn identical_contracts_have_no_changes() {
+        let base = default_contract();
+        let d = compare(&base, &base, Some(HEAD), None);
+        assert!(d.changes.is_empty());
+        assert_eq!(d.merge_blockers, 0);
+    }
+}
+
+#[cfg(test)]
+mod completeness_tests {
+    use super::*;
+    use crate::load::default_contract;
+
+    const HEAD: &str = "abcdef1234567890abcdef1234567890abcdef12";
+    const REPO: &str = "https://github.com/mao2009/license-analyzer-rs";
+
+    fn compare(base: &Contract, candidate: &Contract) -> ContractDiff {
+        compare_contracts(base, candidate, Some(HEAD), Some(REPO), None)
+    }
+
+    #[test]
+    fn removing_the_origin_allowlist_is_weakening() {
+        let mut base = default_contract();
+        base.policy.allowed_origins = vec!["https://github.com/example".into()];
+        let mut candidate = base.clone();
+        candidate.policy.allowed_origins.clear();
+        let d = compare(&base, &candidate);
         assert!(d
             .changes
             .iter()
-            .any(|c| c.id == "CONTRACT_APPROVAL_INVALID"));
+            .any(|c| c.id == "CONTRACT_ORIGIN_ALLOWLIST_REMOVED" && c.is_blocking()));
+    }
+
+    #[test]
+    fn changing_a_conditional_license_expression_is_weakening() {
+        let base = default_contract();
+        let mut candidate = base.clone();
+        let cond = candidate
+            .policy
+            .conditional
+            .iter_mut()
+            .find(|c| c.license == "MPL-2.0")
+            .unwrap();
+        cond.license = "MPL-2.0 OR GPL-3.0-only".into();
+        let d = compare(&base, &candidate);
+        // Conditional entries have no id, so a changed license is a removal +
+        // addition; both are weakening and blocking.
+        assert!(d.changes.iter().any(|c| {
+            (c.id == "CONTRACT_CONDITIONAL_LICENSE_REMOVED"
+                || c.id == "CONTRACT_CONDITIONAL_LICENSE_ADDED")
+                && c.is_blocking()
+        }));
+    }
+
+    #[test]
+    fn exception_target_expansion_is_weakening() {
+        use crate::model::ExceptionApproval;
+        let mut base = default_contract();
+        base.exceptions.push(crate::model::Exception {
+            id: "EX-1".into(),
+            license: Some("GPL-2.0-only".into()),
+            package: None,
+            path: Some("vendor/a/**".into()),
+            reason: "test".into(),
+            approval: Some(ExceptionApproval {
+                approver: "owner".into(),
+                role: "owner".into(),
+                reference: None,
+                conditions: vec![],
+            }),
+        });
+        let mut candidate = base.clone();
+        candidate.exceptions[0].path = Some("**".into());
+        let d = compare(&base, &candidate);
+        assert!(d
+            .changes
+            .iter()
+            .any(|c| c.id == "CONTRACT_EXCEPTION_CHANGED" && c.is_blocking()));
     }
 }

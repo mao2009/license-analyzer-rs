@@ -16,7 +16,7 @@ cargo test --workspace
 cargo build --release
 ```
 
-MSRV is 1.89 (edition 2021).
+MSRV is 1.95 (edition 2021), forced by the SPDX license-list dependency.
 
 ## Contract changes
 

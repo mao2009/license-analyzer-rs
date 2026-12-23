@@ -7,11 +7,11 @@ modified. Dates are local session dates; SHAs identify the exact trees.
 
 | Project | Ref | Command | Result |
 | --- | --- | --- | --- |
-| license-analyzer-rs (this repo) | working tree | `check` | `COMPLETE`, 0 merge blockers, exit 0. 24 diagnostics: legacy Cargo slash notation (INFO), duplicate crate names (INFO), SPDX `WITH` exceptions not analyzed (INFO), unverified provenance entries (MEDIUM), collected distribution obligations (MEDIUM). |
+| license-analyzer-rs (this repo) | working tree | `check` | `COMPLETE`, 0 merge blockers, exit 0. 21 diagnostics: legacy Cargo slash notation (INFO), duplicate crate names (INFO), SPDX `WITH` exceptions not analyzed (INFO), unverified provenance entries (MEDIUM), collected distribution obligations (MEDIUM). |
 | ui-ux-analyzer-rs | `31768b3` | `dependencies`, `scan` | Dependencies `COMPLETE`: 36 packages, 9 direct, 5 workspace members, 0 without license. Scan `COMPLETE`: only header-coverage INFO. |
 | architecture-analyzer-rs (lane-67 worktree) | `5331251` | `dependencies`, `scan` | Dependencies `COMPLETE`: 165 packages, 12 direct, 3 workspace members, 0 without license, 6 duplicate crate names. Scan `COMPLETE`: 347 files, only header-coverage INFO. |
 | BiosDevKit | `b9fa8e6` | `scan` | `COMPLETE`: 20 files, only header-coverage INFO. |
-| oss-pce-cd-bios | `2617ee04` | `scan` | `COMPLETE` with findings: 862 files, 1 merge blocker. A custom `COMMERCIAL_USE` candidate ("noncommercial") in `tests/integration/patches/LICENSE`, an additional-condition candidate, and 15 binary/ROM assets needing provenance review. This is exactly the kind of case the tool is meant to surface; the custom-term finding is a heuristic candidate, not a legal conclusion. |
+| oss-pce-cd-bios | `2617ee04` | `scan` | `COMPLETE` with findings: 862 files, 1 merge blocker. A custom `COMMERCIAL_USE` candidate ("noncommercial") in `tests/integration/patches/LICENSE`, an additional-condition candidate, 15 binary/ROM assets needing provenance review, and 27 oversized ROM files skipped by the explicit size limit. This is exactly the kind of case the tool is meant to surface; the custom-term finding is a heuristic candidate, not a legal conclusion. |
 | RePlay3DO (bullhead worktree) | `1fbc8b9` | `scan` | `COMPLETE`: 63 files, header-coverage INFO and missing root license declaration (MINOR). The sparse `main` worktree was also tried and correctly produced `ANALYSIS_INCOMPLETE` with zero files rather than a pass. |
 
 ## Observations

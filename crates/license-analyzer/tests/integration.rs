@@ -260,15 +260,46 @@ fn contract_weakening_needs_head_bound_owner_approval() {
         .iter()
         .any(|d| d.id == "LIC061" && d.severity == Severity::Critical));
 
-    // Add an owner approval bound to HEAD and the candidate policy digest.
+    // A candidate-declared approval must not clear the blocker.
     let candidate: license_contract::Contract =
         license_contract::parse_contract(&weakened).unwrap();
     let digest = license_contract::contract_digest(&candidate);
-    let approved = format!(
-        "{weakened}\n[[approvals]]\nid = \"AP-1\"\nsubject = \"license:GPL-3.0-only\"\nrepository = \"https://example.invalid/repo\"\ntarget_head = \"{head}\"\ncontract_digest = \"{digest}\"\napprover = \"owner\"\nrole = \"owner\"\nconditions = []\n"
+    let self_approved = format!(
+        "{weakened}\n[[approvals]]\nid = \"SELF\"\nsubject = \"license:GPL-3.0-only\"\nrepository = \"https://example.invalid/repo\"\ntarget_head = \"{head}\"\ncontract_digest = \"{digest}\"\napprover = \"owner\"\nrole = \"owner\"\nconditions = []\n"
     );
-    std::fs::write(root.join("license.contract.toml"), approved).unwrap();
+    std::fs::write(root.join("license.contract.toml"), &self_approved).unwrap();
+    let outcome = run_contract_change(req.clone());
+    assert!(outcome
+        .report
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC061" && d.severity == Severity::Critical));
+
+    // Trusted evidence is supplied from outside the candidate worktree.
+    let evidence_dir = tempfile::tempdir().unwrap();
+    let evidence_path = evidence_dir.path().join("approvals.json");
+    let evidence = serde_json::json!({
+        "schema_version": "1",
+        "source": "integration-test",
+        "repository": "https://example.invalid/repo",
+        "target_head": head,
+        "contract_digest": digest,
+        "approvals": [{
+            "id": "AP-1",
+            "subject": "license:GPL-3.0-only",
+            "approver": "owner",
+            "role": "owner",
+            "conditions": []
+        }]
+    });
+    std::fs::write(
+        &evidence_path,
+        serde_json::to_vec_pretty(&evidence).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(root.join("license.contract.toml"), &weakened).unwrap();
     req.head = Some(head);
+    req.approval_evidence = Some(evidence_path);
     let outcome = run_contract_change(req);
     assert!(!outcome
         .report

@@ -48,11 +48,11 @@ jobs:
       - run: cargo test --workspace
 
   msrv:
-    name: MSRV 1.89
+    name: MSRV 1.95
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.89.0
+      - uses: dtolnay/rust-toolchain@1.95.0
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace
 
@@ -72,37 +72,104 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # The tool audits itself: contract policy, dependency licenses, provenance.
+      # Cargo metadata resolves every platform-specific dependency, including
+      # ones the Linux build does not download. Fetch the whole lockfile first
+      # so the audit can stay offline.
+      - run: cargo fetch --locked
       - run: cargo run -p license-cli -- --path . check --format json > license-report.json
       - run: cargo run -p license-cli -- --path . dependencies
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: license-report
           path: license-report.json
 
   contract-change:
-    name: contract change
+    name: contract change (trust boundary)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
+      # Check out the PR head, not the synthetic merge commit. The base SHA is
+      # handled separately and never confused with the candidate HEAD.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Compare against the PR base
+      - name: Establish base and trust boundary
         shell: bash
         run: |
+          set -euo pipefail
           BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
           if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
-            echo "No base commit available; skipping contract diff."
-            exit 0
+            echo "::error::No base SHA available; refusing to skip contract verification."
+            exit 1
           fi
+          if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "::error::Base commit $BASE is not available locally."
+            exit 1
+          fi
+          HEAD_SHA="$(git rev-parse HEAD)"
+          echo "BASE_SHA=$BASE" >> "$GITHUB_ENV"
+          echo "CANDIDATE_HEAD=$HEAD_SHA" >> "$GITHUB_ENV"
           if git cat-file -e "$BASE:license.contract.toml" 2>/dev/null; then
-            cargo run -p license-cli -- --path . --base "$BASE" check-contract-change
+            echo "BASE_HAS_CONTRACT=1" >> "$GITHUB_ENV"
           else
-            echo "Base has no contract yet (initial contract commit)."
-            cargo run -p license-cli -- --path . --base "$BASE" --allow-initial-contract check-contract-change
+            echo "BASE_HAS_CONTRACT=0" >> "$GITHUB_ENV"
           fi
+          # A contract that existed in history but is absent at base was
+          # deleted: that is not a bootstrap.
+          if [ "$(git rev-list "$BASE" -- license.contract.toml | head -1)" != "" ] \
+             && ! git cat-file -e "$BASE:license.contract.toml" 2>/dev/null; then
+            echo "::error::license.contract.toml existed in base history but is missing at $BASE; refusing to treat this as initial bootstrap."
+            exit 1
+          fi
+          if git cat-file -e "$BASE:crates/license-cli/Cargo.toml" 2>/dev/null; then
+            echo "TRUSTED_ANALYZER=base" >> "$GITHUB_ENV"
+          else
+            echo "TRUSTED_ANALYZER=none" >> "$GITHUB_ENV"
+          fi
+      - name: Build trusted analyzer from base
+        if: env.TRUSTED_ANALYZER == 'base'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git worktree add "$RUNNER_TEMP/trusted" "$BASE_SHA"
+          cargo build --manifest-path "$RUNNER_TEMP/trusted/Cargo.toml" -p license-cli --release
+          echo "TRUSTED_BIN=$RUNNER_TEMP/trusted/target/release/license-analyzer" >> "$GITHUB_ENV"
+      - name: Bootstrap approval
+        if: env.TRUSTED_ANALYZER == 'none'
+        shell: bash
+        env:
+          BOOTSTRAP_APPROVED: ${{ vars.LICENSE_ANALYZER_BOOTSTRAP_APPROVED }}
+        run: |
+          set -euo pipefail
+          if [ "${BOOTSTRAP_APPROVED:-}" != "true" ]; then
+            echo "::error::No trusted analyzer exists at the base commit. Owner bootstrap approval is required: set repository variable LICENSE_ANALYZER_BOOTSTRAP_APPROVED=true after reviewing this PR."
+            exit 1
+          fi
+          echo "::warning::Bootstrap mode: the candidate-built analyzer is used for the initial contract, with explicit owner approval."
+      - name: Candidate analyzer functional check
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo run -p license-cli -- --path . check --format json > candidate-report.json
+      - name: Contract change against trusted base
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$TRUSTED_ANALYZER" = "base" ]; then
+            "$TRUSTED_BIN" --path "$GITHUB_WORKSPACE" --base "$BASE_SHA" --head "$CANDIDATE_HEAD" check-contract-change
+          else
+            cargo run -p license-cli -- --path . --base "$BASE_SHA" --head "$CANDIDATE_HEAD" --allow-initial-contract check-contract-change
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: candidate-report
+          path: candidate-report.json
 
   package:
     name: package
@@ -112,8 +179,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo package --workspace --list
-      # Only the dependency-free leaf crate can be dry-run before the others
-      # are published to crates.io. Publishing is an owner decision.
+      # Only the leaf crate can be dry-run before the others are published.
+      # Publishing is an owner decision.
       - run: cargo publish -p license-core --dry-run --no-verify --allow-dirty
 
   audit:

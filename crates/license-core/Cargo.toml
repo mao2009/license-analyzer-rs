@@ -21,4 +21,5 @@ spdx.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+spdx = { workspace = true, features = ["text"] }
 jsonschema.workspace = true

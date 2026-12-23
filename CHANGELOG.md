@@ -32,6 +32,27 @@ Format follows Keep a Changelog; versions use Semantic Versioning.
 - Documentation: quick start, CLI, MCP, contract, diagnostics, provenance, threat
   model, architecture, supported licenses, limitations.
 
+### Corrected in the v0.1.0 review round
+
+- Structural SPDX expression evaluation: one postfix evaluator selects the OR
+  branch used by both policy and compatibility; obligations come only from the
+  selected branch. Mixed/parenthesized expressions are regression-tested.
+- Version-specific compatibility rules (GPL-2.0 vs GPL-3.0, GPL vs AGPL, LGPL
+  versions, LGPL static/dynamic, MPL secondary licenses, GPL-2.0 vs Apache-2.0)
+  with stable rule ids and official reference URLs.
+- `WITH` exceptions on a selected branch are explicitly `unevaluated_exception`,
+  never a confirmed determination.
+- Trusted approval evidence is separate from candidate-declared approvals. Evidence
+  must come from outside the worktree and is bound to full HEAD, repository, and
+  policy digest; wildcard approvals are flagged. MCP accepts no approval evidence.
+- CI separates candidate functional checks from trusted-base contract checking and
+  requires explicit owner bootstrap approval when no trusted analyzer exists.
+- `package-audit` command using real `cargo package --list`; internal path
+  dependencies are versioned; LICENSE is shipped by every crate.
+- MSRV raised to 1.95 (required by the SPDX license-list dependency).
+- Official SPDX corpus check: 14/14 supported license texts detected; cross-match
+  bound and variant-marker downgrades documented.
+
 ### Hardened after independent review
 
 - Unreadable subtrees and source files now produce `LIC001` merge blockers instead of

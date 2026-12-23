@@ -41,6 +41,8 @@ pub struct TextAnalysis {
     /// True when a standard license signature is present together with
     /// phrases that suggest the standard text was modified or extended.
     pub modified_standard_text: bool,
+    /// Textual markers suggesting the text is a variant of a standard license.
+    pub variant_markers: Vec<String>,
     pub notes: Vec<String>,
 }
 
@@ -384,6 +386,34 @@ pub fn classify_license_text(text: &str) -> TextAnalysis {
         }
     }
 
+    // Variant markers are evidence that a base signature is not the exact
+    // standard license (e.g. BSD-4 has an advertising clause, AGPL is not GPL).
+    // Downgrade matches that the marker does not itself explain.
+    let markers = variant_markers(&normalized);
+    for (marker, _) in &markers {
+        analysis.variant_markers.push((*marker).to_string());
+    }
+    if !markers.is_empty() {
+        for m in &mut analysis.matches {
+            let explained = markers.iter().all(|(marker, _)| match *marker {
+                "affero" => m.id.starts_with("AGPL"),
+                "lesser" => m.id.starts_with("LGPL"),
+                _ => false,
+            });
+            if !explained {
+                m.confidence = Confidence::Low;
+            }
+        }
+        analysis.notes.push(format!(
+            "variant markers found ({}); affected matches are low-confidence candidates, not determinations",
+            markers
+                .iter()
+                .map(|(m, _)| *m)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+
     if analysis.matches.is_empty() {
         analysis.notes.push(
             "no known SPDX license signature matched; the license text is unknown or heavily modified"
@@ -391,6 +421,32 @@ pub fn classify_license_text(text: &str) -> TextAnalysis {
         );
     }
     analysis
+}
+
+fn variant_markers(normalized: &str) -> Vec<(&'static str, &'static str)> {
+    const MARKERS: &[(&str, &str)] = &[
+        ("advertising", "advertising materials"),
+        ("affero", "affero"),
+        ("lesser", "lesser general public"),
+        ("eclipse", "eclipse public license"),
+        ("zope", "zope public license"),
+        ("openssl", "openssl"),
+        ("sleepycat", "sleepycat"),
+        ("academic-free", "academic free license"),
+        ("exception", "exception"),
+        ("additional-restriction", "additional restriction"),
+        ("additional-term", "additional term"),
+        ("modified", "modified version"),
+        ("amended", "as amended"),
+        ("noncommercial", "noncommercial"),
+        ("noncommercial", "non-commercial"),
+        ("research-only", "research only"),
+    ];
+    MARKERS
+        .iter()
+        .filter(|(_, phrase)| normalized.contains(phrase))
+        .map(|(marker, phrase)| (*marker, *phrase))
+        .collect()
 }
 
 fn normalize_license_text(text: &str) -> String {
@@ -695,6 +751,109 @@ mod tests {
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].license.as_deref(), Some("MIT OR Apache-2.0"));
         assert_eq!(d[0].license_file.as_deref(), Some("LICENSE"));
+    }
+
+    #[test]
+    fn official_spdx_corpus_for_supported_licenses() {
+        let supported = [
+            "MIT",
+            "Apache-2.0",
+            "BSD-2-Clause",
+            "BSD-3-Clause",
+            "ISC",
+            "Zlib",
+            "MPL-2.0",
+            "GPL-2.0-only",
+            "GPL-3.0-only",
+            "LGPL-2.1-only",
+            "LGPL-3.0-only",
+            "AGPL-3.0-only",
+            "Unlicense",
+            "CC0-1.0",
+        ];
+        let mut checked = 0;
+        for id in supported {
+            let text = spdx::text::LICENSE_TEXTS
+                .iter()
+                .find(|(name, _)| *name == id)
+                .map(|(_, text)| *text)
+                .unwrap_or_else(|| panic!("SPDX corpus has no text for {id}"));
+            let analysis = classify_license_text(text);
+            assert!(
+                analysis.ids().contains(&id.to_string()),
+                "official text for {id} was not detected; got {:?}",
+                analysis.ids()
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, 14);
+    }
+
+    #[test]
+    fn official_spdx_corpus_cross_match_bound() {
+        let supported = [
+            "MIT",
+            "Apache-2.0",
+            "BSD-2-Clause",
+            "BSD-3-Clause",
+            "ISC",
+            "Zlib",
+            "MPL-2.0",
+            "GPL-2.0-only",
+            "GPL-3.0-only",
+            "LGPL-2.1-only",
+            "LGPL-3.0-only",
+            "AGPL-3.0-only",
+            "Unlicense",
+            "CC0-1.0",
+        ];
+        let base = |id: &str| {
+            id.trim_end_matches("-only")
+                .trim_end_matches("-or-later")
+                .to_string()
+        };
+        let supported_bases: Vec<String> = supported.iter().map(|s| base(s)).collect();
+        let mut false_positives = Vec::new();
+        for (name, text) in spdx::text::LICENSE_TEXTS {
+            if supported_bases.iter().any(|b| base(name) == *b) {
+                continue;
+            }
+            let analysis = classify_license_text(text);
+            let hits: Vec<String> = analysis
+                .matches
+                .iter()
+                .filter(|m| m.confidence != Confidence::Low)
+                .map(|m| m.id.clone())
+                .filter(|id| supported.contains(&id.as_str()))
+                .collect();
+            if !hits.is_empty() {
+                false_positives.push(format!("{name}: {hits:?}"));
+            }
+        }
+        // Signature matching is a candidate generator, not a determination.
+        // Known high-risk understatements must be downgraded by variant markers.
+        for risky in [
+            "BSD-4-Clause",
+            "OpenSSL",
+            "AGPL-1.0",
+            "MPL-2.0-no-copyleft-exception",
+        ] {
+            assert!(
+                !false_positives
+                    .iter()
+                    .any(|f| f.starts_with(&format!("{risky}:"))),
+                "high-risk variant {risky} was reported as a supported base license"
+            );
+        }
+        // Recorded bound: 97 of 747 non-supported official texts collide at
+        // medium or higher confidence. This is a regression guard, not an
+        // accuracy claim.
+        assert!(
+            false_positives.len() <= 120,
+            "cross-match count grew to {}: {:?}",
+            false_positives.len(),
+            false_positives
+        );
     }
 
     #[test]

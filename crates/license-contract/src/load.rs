@@ -527,6 +527,7 @@ pub fn check_change(
     candidate: &Contract,
     head: Option<&str>,
     repository: Option<&str>,
+    trusted: Option<&crate::approval::TrustedApprovalDocument>,
 ) -> Result<diff::ContractDiff, ContractError> {
     validate_contract(trusted_base)?;
     validate_contract(candidate)?;
@@ -535,6 +536,7 @@ pub fn check_change(
         candidate,
         head,
         repository,
+        trusted,
     ))
 }
 

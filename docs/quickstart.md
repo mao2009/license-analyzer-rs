@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Rust 1.89 or newer (MSRV).
+- Rust 1.95 or newer (MSRV).
 - Linux is the primary platform; Windows and macOS are supported by the code and CI
   configuration but were not verified in this environment.
 - `git` is optional. Without a git repository HEAD-bound approvals cannot be verified.

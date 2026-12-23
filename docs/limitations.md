@@ -14,7 +14,9 @@ This file states what the tool cannot do. Nothing here is a hidden assumption.
 
 - Text identification uses normalized signatures for 14 common licenses. Less common
   licenses, translations, OCR'd text and heavily reformatted texts are reported as
-  unknown (which is not a pass).
+  unknown (which is not a pass). Against the official SPDX corpus, 97 of 747
+  non-supported texts still collide with a supported id at medium+ confidence; the
+  result is a candidate, not a determination.
 - Only the header window of source files is scanned for SPDX headers; a license header
   buried deep in a file is missed.
 - A LICENSE file may contain multiple texts; they are reported as separate evidence,
@@ -24,6 +26,8 @@ This file states what the tool cannot do. Nothing here is a hidden assumption.
 
 ## Dependencies
 
+- MSRV is 1.95 because the SPDX license-list dependency requires it; the older Analyzer
+  series uses a lower MSRV, so toolchains are not interchangeable.
 - v0.1.0 officially supports Rust/Cargo only. Other ecosystems are recorded as
   unsupported.
 - Resolution is delegated to `cargo metadata`; feature and target variation is
@@ -66,8 +70,10 @@ This file states what the tool cannot do. Nothing here is a hidden assumption.
 ## Evidence and approvals
 
 - Evidence is bound to HEAD and digests, but the tool cannot prove that a human
-  approval came from the claimed person. That requires GitHub branch protection and a
-  separate approval account.
+  approval came from the claimed person. Trusted approval evidence must be produced
+  outside the candidate worktree by a trusted workflow; the tool validates its binding,
+  not the identity provider. That requires GitHub branch protection and a separate
+  approval account.
 - Local execution cannot prevent a privileged agent from editing files or the
   contract directly. The contract diff catches weakening relative to a trusted base
   only when that base is supplied.

@@ -99,6 +99,7 @@ impl Server {
             require_contract,
             allow_initial_contract: false,
             cross_language: false,
+            approval_evidence: None,
         })
     }
 

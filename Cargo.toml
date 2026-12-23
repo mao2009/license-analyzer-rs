@@ -12,7 +12,7 @@ exclude = ["fixtures"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.89"
+rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/mao2009/license-analyzer-rs"
 
@@ -31,7 +31,7 @@ spdx = "0.13"
 tempfile = "3"
 jsonschema = "0.18"
 
-license-core = { path = "crates/license-core" }
-license-contract = { path = "crates/license-contract" }
-license-analyzer = { path = "crates/license-analyzer" }
-license-mcp = { path = "crates/license-mcp" }
+license-core = { path = "crates/license-core", version = "0.1.0" }
+license-contract = { path = "crates/license-contract", version = "0.1.0" }
+license-analyzer = { path = "crates/license-analyzer", version = "0.1.0" }
+license-mcp = { path = "crates/license-mcp", version = "0.1.0" }

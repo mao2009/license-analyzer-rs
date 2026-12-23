@@ -50,13 +50,22 @@ impl LicenseTerm {
     }
 }
 
+/// Postfix structural node of a parsed expression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExprNodeView {
+    /// Index into [`ParsedExpression::terms`].
+    Term(usize),
+    And,
+    Or,
+}
+
 /// Parsed SPDX expression with structural facts retained.
 #[derive(Debug, Clone)]
 pub struct ParsedExpression {
     original: String,
-    expression: spdx::Expression,
     terms: Vec<LicenseTerm>,
     operators: Vec<&'static str>,
+    nodes: Vec<ExprNodeView>,
 }
 
 impl ParsedExpression {
@@ -69,13 +78,23 @@ impl ParsedExpression {
         })?;
         let mut terms = Vec::new();
         let mut operators = Vec::new();
+        let mut nodes = Vec::new();
         for node in expression.iter() {
             match node {
-                spdx::expression::ExprNode::Op(op) => operators.push(match op {
-                    spdx::expression::Operator::And => "AND",
-                    spdx::expression::Operator::Or => "OR",
-                }),
+                spdx::expression::ExprNode::Op(op) => {
+                    let op_name = match op {
+                        spdx::expression::Operator::And => "AND",
+                        spdx::expression::Operator::Or => "OR",
+                    };
+                    operators.push(op_name);
+                    nodes.push(if op_name == "AND" {
+                        ExprNodeView::And
+                    } else {
+                        ExprNodeView::Or
+                    });
+                }
                 spdx::expression::ExprNode::Req(req) => {
+                    let index = terms.len();
                     let (id, or_later, is_ref) = match &req.req.license {
                         spdx::LicenseItem::Spdx { id, or_later } => {
                             (id.name.to_string(), *or_later, false)
@@ -89,14 +108,15 @@ impl ParsedExpression {
                         exception,
                         is_license_ref: is_ref,
                     });
+                    nodes.push(ExprNodeView::Term(index));
                 }
             }
         }
         Ok(Self {
             original: trimmed.to_string(),
-            expression,
             terms,
             operators,
+            nodes,
         })
     }
 
@@ -128,18 +148,33 @@ impl ParsedExpression {
         self.terms.iter().any(|t| t.is_license_ref)
     }
 
+    /// Postfix structure of the expression. Both policy and compatibility
+    /// evaluation walk this same structure.
+    pub fn nodes(&self) -> &[ExprNodeView] {
+        &self.nodes
+    }
+
     /// Evaluate the expression (AND/OR semantics, WITH is carried on the term).
     pub fn evaluate<F>(&self, mut allowed: F) -> bool
     where
         F: FnMut(&LicenseTerm) -> bool,
     {
-        let mut index = 0usize;
-        self.expression.evaluate(|req| {
-            let term = &self.terms[index];
-            index += 1;
-            let _ = req;
-            allowed(term)
-        })
+        let mut stack: Vec<bool> = Vec::new();
+        for node in &self.nodes {
+            match node {
+                ExprNodeView::Term(index) => stack.push(allowed(&self.terms[*index])),
+                ExprNodeView::And | ExprNodeView::Or => {
+                    let right = stack.pop().unwrap_or(false);
+                    let left = stack.pop().unwrap_or(false);
+                    stack.push(if *node == ExprNodeView::And {
+                        left && right
+                    } else {
+                        left || right
+                    });
+                }
+            }
+        }
+        stack.pop().unwrap_or(false)
     }
 }
 

@@ -1,7 +1,8 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use license_analyzer::{
     explain, init_project, run_check, run_compare, run_contract_change, run_dependencies,
-    run_provenance, run_scan, run_validate_contract, AnalysisOutcome, AnalysisRequest,
+    run_package_audit, run_provenance, run_scan, run_validate_contract, AnalysisOutcome,
+    AnalysisRequest,
 };
 use license_core::compat::UseMode;
 use license_core::diagnostic::{Diagnostic, Report, Severity};
@@ -62,6 +63,9 @@ struct Cli {
     /// Candidate HEAD used for approval binding (defaults to git HEAD).
     #[arg(long, global = true)]
     head: Option<String>,
+    /// Trusted approval evidence JSON, supplied from outside the candidate worktree.
+    #[arg(long, global = true)]
+    approval_evidence: Option<PathBuf>,
     /// Allow network access for cargo metadata (offline by default).
     #[arg(long, global = true)]
     allow_network: bool,
@@ -120,6 +124,8 @@ enum Command {
     CheckContractChange,
     /// Full analysis report.
     Report,
+    /// Audit distribution file lists and publish preparation.
+    PackageAudit,
     /// Run the read-only MCP server over stdio.
     Mcp,
 }
@@ -149,6 +155,7 @@ fn request_from(cli: &Cli, require_contract: bool) -> AnalysisRequest {
         require_contract,
         allow_initial_contract: cli.allow_initial_contract,
         cross_language: false,
+        approval_evidence: cli.approval_evidence.clone(),
     }
 }
 
@@ -164,6 +171,10 @@ fn details_for(outcome: &AnalysisOutcome, command: &Command) -> Option<serde_jso
             .and_then(|s| serde_json::to_value(s).ok()),
         Command::Provenance => outcome
             .provenance
+            .as_ref()
+            .and_then(|p| serde_json::to_value(p).ok()),
+        Command::PackageAudit => outcome
+            .package_audit
             .as_ref()
             .and_then(|p| serde_json::to_value(p).ok()),
         Command::Check | Command::Report => {
@@ -453,6 +464,11 @@ fn run() -> i32 {
         }
         Command::CheckContractChange => {
             let outcome = run_contract_change(request_from(&cli, true));
+            emit(&outcome, cli.format, &cli.command);
+            outcome.report.exit_code(cli.strict)
+        }
+        Command::PackageAudit => {
+            let outcome = run_package_audit(request_from(&cli, true));
             emit(&outcome, cli.format, &cli.command);
             outcome.report.exit_code(cli.strict)
         }

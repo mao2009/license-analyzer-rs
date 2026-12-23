@@ -1,11 +1,12 @@
 use crate::context::{git_show, AnalysisContext, AnalysisRequest};
+use crate::package_audit::{audit_packages, PackageAuditOptions, PackageAuditReport};
 use crate::scan::{scan_project, ScanOptions, ScanResult};
 use license_contract::{
-    compare_contracts, default_contract, load_contract, parse_contract, Contract, ContractApproval,
-    ContractDiff, Exception,
+    compare_contracts, default_contract, load_contract, load_trusted_approvals, parse_contract,
+    Contract, ContractApproval, ContractDiff, Exception,
 };
 use license_core::compat::{
-    assess_expression, CompatibilityContext, CompatibilityStatus, ExpressionAssessment, UseMode,
+    evaluate_expression, CompatibilityContext, CompatibilityStatus, ExpressionAssessment, UseMode,
 };
 use license_core::deps::{
     analyze_dependencies, DependencyOptions, DependencyPackage, DependencyReport,
@@ -34,6 +35,7 @@ pub struct AnalysisOutcome {
     pub similarity: Option<SimilarityReport>,
     pub provenance: Option<ProvenanceLedger>,
     pub scan: Option<ScanResult>,
+    pub package_audit: Option<PackageAuditReport>,
     pub compatibility: Vec<ExpressionAssessment>,
 }
 
@@ -47,6 +49,7 @@ struct OutcomeBuilder {
     ctx: AnalysisContext,
     diagnostics: Vec<Diagnostic>,
     scan: Option<ScanResult>,
+    package_audit: Option<PackageAuditReport>,
     dependencies: Option<DependencyReport>,
     provenance: Option<ProvenanceLedger>,
     similarity: Option<SimilarityReport>,
@@ -69,6 +72,7 @@ impl OutcomeBuilder {
             ctx,
             diagnostics,
             scan: None,
+            package_audit: None,
             dependencies: None,
             provenance: None,
             similarity: None,
@@ -178,6 +182,7 @@ impl OutcomeBuilder {
             similarity: self.similarity,
             provenance: self.provenance,
             scan: self.scan,
+            package_audit: self.package_audit,
             compatibility: self.compatibility,
         }
     }
@@ -702,6 +707,18 @@ pub fn run_compare(request: AnalysisRequest, in_root_only: bool) -> AnalysisOutc
     b.finish()
 }
 
+/// Path relative to the analysis root, with Windows verbatim prefixes and
+/// separators normalized. Falls back to the normalized absolute path when the
+/// manifest is outside the root (a relative glob then simply cannot match).
+fn relative_to_root(root: &Path, path: &str) -> String {
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| Path::new(path).to_path_buf());
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    path.strip_prefix(&root)
+        .unwrap_or(&path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
 fn exception_matches(
     exception: &Exception,
     package: &DependencyPackage,
@@ -817,11 +834,7 @@ fn evaluate_dependency_policy(b: &mut OutcomeBuilder, deps: &DependencyReport) {
         };
         let ids = parsed.license_ids();
 
-        let manifest_rel = Path::new(&package.manifest_path)
-            .strip_prefix(b.ctx.root.root())
-            .unwrap_or(Path::new(&package.manifest_path))
-            .to_string_lossy()
-            .replace('\\', "/");
+        let manifest_rel = relative_to_root(b.ctx.root.root(), &package.manifest_path);
         if let Some(exception) = contract
             .exceptions
             .iter()
@@ -864,14 +877,15 @@ fn evaluate_dependency_policy(b: &mut OutcomeBuilder, deps: &DependencyReport) {
         compat_ctx.provides_notice = notice_present;
         compat_ctx.distributes_binary = true;
         compat_ctx.distributes_source = true;
-        let assessment = match assess_expression(license, &compat_ctx) {
-            Ok(a) => a,
-            Err(_) => continue,
-        };
+        let assessment = evaluate_expression(&parsed, &compat_ctx, |term| {
+            policy_term_class(&contract, &term.id).0
+        });
         b.compatibility.push(assessment.clone());
 
         let mut worst = (0u8, "ALLOWED");
-        for term in parsed.terms() {
+        let mut conditional_conditions: Vec<String> = Vec::new();
+        for index in &assessment.selected_term_indices {
+            let term = &parsed.terms()[*index];
             if term.is_license_ref {
                 b.add([Diagnostic::new(
                     "LIC014",
@@ -892,62 +906,50 @@ fn evaluate_dependency_policy(b: &mut OutcomeBuilder, deps: &DependencyReport) {
             if class.0 > worst.0 {
                 worst = class;
             }
-        }
-
-        // OR expressions may be satisfied by an allowed branch.
-        let satisfiable_allowed = parsed
-            .evaluate(|term| term.is_license_ref || policy_term_class(&contract, &term.id).0 <= 1);
-        let satisfiable = parsed
-            .evaluate(|term| term.is_license_ref || policy_term_class(&contract, &term.id).0 <= 3);
-
-        if !satisfiable {
-            match worst.1 {
-                "DENIED" => b.add([Diagnostic::new(
-                    "LIC030",
-                    Severity::Critical,
-                    "Denied license in dependency",
-                    format!("{} {} uses {license}", package.name, package.version),
-                )
-                .at(Location::file(&package.manifest_path))
-                .disposition(Disposition::MergeBlocker)
-                .detected(license.clone())
-                .rationale("The contract explicitly denies this license.")
-                .suggestion("remove the dependency, or add an owner-approved exception")]),
-                "NOT_COVERED" => b.add([Diagnostic::new(
-                    "LIC032",
-                    Severity::Major,
-                    "Dependency license is not covered by policy",
-                    format!("{} {} uses {license}", package.name, package.version),
-                )
-                .at(Location::file(&package.manifest_path))
-                .disposition(if package.direct {
-                    Disposition::MergeBlocker
-                } else {
-                    Disposition::FollowUp
-                })
-                .detected(license.clone())
-                .rationale("Fail-closed: a license that is neither allowed, denied nor conditional is not a pass.")]),
-                _ => {}
+            if class.1 == "CONDITIONAL" {
+                conditional_conditions.extend(
+                    contract
+                        .policy
+                        .conditional
+                        .iter()
+                        .filter(|c| {
+                            ParsedExpression::parse(&c.license)
+                                .map(|p| p.license_ids().contains(&term.id))
+                                .unwrap_or(false)
+                        })
+                        .flat_map(|c| c.conditions.iter().cloned()),
+                );
             }
-        } else if !satisfiable_allowed
-            && satisfiable
-            && parsed
-                .terms()
-                .iter()
-                .any(|t| policy_term_class(&contract, &t.id).1 == "CONDITIONAL")
-        {
-            let conds: Vec<String> = contract
-                .policy
-                .conditional
-                .iter()
-                .filter(|c| {
-                    ParsedExpression::parse(&c.license)
-                        .map(|p| !p.license_ids().is_disjoint(&ids))
-                        .unwrap_or(false)
-                })
-                .flat_map(|c| c.conditions.iter().cloned())
-                .collect();
-            b.add([Diagnostic::new(
+        }
+        conditional_conditions.sort();
+        conditional_conditions.dedup();
+        match worst.1 {
+            "DENIED" => b.add([Diagnostic::new(
+                "LIC030",
+                Severity::Critical,
+                "Denied license in dependency",
+                format!("{} {} uses {license}", package.name, package.version),
+            )
+            .at(Location::file(&package.manifest_path))
+            .disposition(Disposition::MergeBlocker)
+            .detected(license.clone())
+            .rationale("The contract explicitly denies this license.")
+            .suggestion("remove the dependency, or add an owner-approved exception")]),
+            "NOT_COVERED" => b.add([Diagnostic::new(
+                "LIC032",
+                Severity::Major,
+                "Dependency license is not covered by policy",
+                format!("{} {} uses {license}", package.name, package.version),
+            )
+            .at(Location::file(&package.manifest_path))
+            .disposition(if package.direct {
+                Disposition::MergeBlocker
+            } else {
+                Disposition::FollowUp
+            })
+            .detected(license.clone())
+            .rationale("Fail-closed: a license that is neither allowed, denied nor conditional is not a pass.")]),
+            "CONDITIONAL" => b.add([Diagnostic::new(
                 "LIC031",
                 Severity::Major,
                 "Conditional license requires verification",
@@ -955,32 +957,22 @@ fn evaluate_dependency_policy(b: &mut OutcomeBuilder, deps: &DependencyReport) {
                     "{} {} uses {license}; conditions: {}",
                     package.name,
                     package.version,
-                    if conds.is_empty() {
-                        "see contract".into()
+                    if conditional_conditions.is_empty() {
+                        "see contract".to_string()
                     } else {
-                        conds.join("; ")
+                        conditional_conditions.join("; ")
                     }
                 ),
             )
             .at(Location::file(&package.manifest_path))
             .disposition(Disposition::FollowUp)
             .detected(license.clone())
-            .rationale("The license is allowed only when the contract conditions are met; this run did not verify them.")
-            .unverified(conds.join("; "))]);
+            .rationale("The selected license branch is allowed only when the contract conditions are met; this run did not verify them.")
+            .unverified(conditional_conditions.join("; "))]),
+            _ => {}
         }
 
-        let assessment_rationale: String = assessment
-            .per_term
-            .iter()
-            .map(|t| t.rationale.clone())
-            .collect::<Vec<_>>()
-            .join(" | ");
-        let assessment_conditions: Vec<String> = assessment
-            .per_term
-            .iter()
-            .flat_map(|t| t.conditions.iter().cloned())
-            .collect();
-        if parsed.has_with() {
+        if assessment.unevaluated_exception {
             b.add([Diagnostic::new(
                 "LIC033",
                 Severity::Info,
@@ -990,10 +982,16 @@ fn evaluate_dependency_policy(b: &mut OutcomeBuilder, deps: &DependencyReport) {
             .at(Location::file(&package.manifest_path))
             .disposition(Disposition::FollowUp)
             .detected("WITH exception")
-            .rationale("The SPDX exception text changes the license terms; this tool does not evaluate it.")
+            .rationale("The selected branch contains an SPDX exception whose terms this tool does not evaluate; the result is NOT a confirmed license determination.")
             .unverified("effect of the SPDX exception")]);
         }
 
+        let assessment_rationale: String = assessment
+            .per_term
+            .iter()
+            .map(|t| format!("[{}] {} ({})", t.rule_id, t.rationale, t.status))
+            .collect::<Vec<_>>()
+            .join(" | ");
         match assessment.status {
             CompatibilityStatus::PotentialConflict => {
                 let mut d = Diagnostic::new(
@@ -1011,7 +1009,7 @@ fn evaluate_dependency_policy(b: &mut OutcomeBuilder, deps: &DependencyReport) {
                 .disposition(Disposition::MergeBlocker)
                 .detected(assessment.status.to_string())
                 .rationale(assessment_rationale.clone());
-                d.conditions = assessment_conditions.clone();
+                d.conditions = assessment.conditions.clone();
                 b.add([d]);
             }
             CompatibilityStatus::LegalReviewRequired => {
@@ -1025,7 +1023,7 @@ fn evaluate_dependency_policy(b: &mut OutcomeBuilder, deps: &DependencyReport) {
                 .disposition(Disposition::FollowUp)
                 .detected(assessment.status.to_string())
                 .rationale(assessment_rationale.clone());
-                d.conditions = assessment_conditions.clone();
+                d.conditions = assessment.conditions.clone();
                 b.add([d]);
             }
             CompatibilityStatus::AnalysisIncomplete | CompatibilityStatus::Unsupported => {
@@ -1045,9 +1043,9 @@ fn evaluate_dependency_policy(b: &mut OutcomeBuilder, deps: &DependencyReport) {
         }
 
         let assessment_obligations: Vec<String> = assessment
-            .per_term
+            .obligations
             .iter()
-            .flat_map(|t| t.obligations.iter().map(|o| o.id.clone()))
+            .map(|o| o.id.clone())
             .collect();
         if !assessment_obligations.is_empty() {
             obligations.push((
@@ -1117,11 +1115,34 @@ fn contract_change_analysis(b: &mut OutcomeBuilder) {
     match git_show(b.ctx.root.root(), &base_ref, &contract_path) {
         Ok(text) => match parse_contract(&text) {
             Ok(base) => {
+                let trusted = match &b.ctx.request.approval_evidence {
+                    Some(path) => match load_trusted_approvals(path, b.ctx.root.root()) {
+                        Ok(doc) => Some(doc),
+                        Err(err) => {
+                            b.incomplete = true;
+                            b.add([Diagnostic::new(
+                                "LIC062",
+                                Severity::Major,
+                                "Trusted approval evidence is unusable",
+                                err.to_string(),
+                            )
+                            .disposition(Disposition::MergeBlocker)
+                            .detected(path.display().to_string())
+                            .rationale(
+                                "Candidate-declared approvals are not trusted. Without external \
+                                 evidence, contract weakenings stay blocked.",
+                            )]);
+                            None
+                        }
+                    },
+                    None => None,
+                };
                 let diff = compare_contracts(
                     &base,
                     &candidate,
                     b.ctx.head.as_deref(),
                     b.ctx.git.repository.as_deref(),
+                    trusted.as_ref(),
                 );
                 b.add(diff.to_diagnostics());
                 if diff.merge_blockers > 0 {
@@ -1315,6 +1336,30 @@ pub fn run_check(request: AnalysisRequest) -> AnalysisOutcome {
 
     contract_change_analysis(&mut b);
     coverage_checks(&mut b);
+    b.finish()
+}
+
+/// Distribution audit: package file lists, license/NOTICE inclusion, publish
+/// order and internal dependency versions.
+pub fn run_package_audit(request: AnalysisRequest) -> AnalysisOutcome {
+    let mut b = OutcomeBuilder::new(request);
+    if b.ctx.contract.is_none() {
+        return b.finish();
+    }
+    let contract = b.ctx.contract.clone().expect("checked above");
+    let report = audit_packages(
+        &b.ctx.root,
+        &contract,
+        &PackageAuditOptions {
+            offline: b.ctx.request.offline,
+            allow_dirty: true,
+        },
+    );
+    b.add(report.diagnostics.clone());
+    if report.status != "READY_FOR_REVIEW" {
+        b.incomplete = true;
+    }
+    b.package_audit = Some(report);
     b.finish()
 }
 

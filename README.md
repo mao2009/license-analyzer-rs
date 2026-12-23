@@ -27,15 +27,15 @@ Status labels used below:
 | Conditional compatibility matrix (14 licenses, 6 use modes) | Implemented and tested |
 | Provenance ledger validation and coverage | Implemented and tested |
 | Token-based code similarity (exact, partial, rename-tolerant, cross-language erase, literal fingerprint) | Implemented, partially verified (synthetic fixtures) |
-| Contract validation, policy digest, trusted-base weakening detection, HEAD-bound approvals | Implemented and tested |
+| Contract validation, policy digest, trusted-base weakening detection, external HEAD-bound approvals | Implemented and tested (candidate-declared approvals never clear a blocker) |
 | CLI (human + JSON, stable diagnostic IDs, exit codes) | Implemented and tested |
 | MCP server (stdio, read-only, 10 tools) | Implemented and tested end-to-end |
-| Distribution audit | Implemented, partially verified (binary assets, declared license-file; no `cargo package` inspection) |
+| Distribution audit | Implemented: `package-audit` reads real `cargo package --list` output, checks license/NOTICE inclusion, excluded-but-shipped files, binary assets, publish order and internal dependency versions |
 | SARIF output | Not supported in v0.1.0 |
 | Baseline files | Not supported in v0.1.0 (contract diff + approvals are used instead) |
 | Binary/ROM reverse engineering | Not supported |
 | Cross-language semantic similarity engine | Not supported (token comparison + external adapters only) |
-| CI on GitHub (Linux/Windows/macOS, MSRV) | Workflow provided; **not verified in this environment** |
+| CI on GitHub (Linux/Windows/macOS, MSRV 1.95) | Workflow provided and running; Linux fmt/clippy/test/build pass, Windows/MSRV/self-audit findings are being corrected in this round. Final status is recorded in the PR, not claimed here. |
 | Dogfooding on other Analyzer projects / BIOS projects | Read-only scan/dependency runs on 5 projects; full policy checks not verified (see [docs/dogfooding.md](docs/dogfooding.md)) |
 
 ## Design principles
@@ -53,7 +53,7 @@ Status labels used below:
 
 ## Quick start
 
-Requires Rust 1.89 or newer.
+Requires Rust 1.95 or newer.
 
 ```sh
 cargo build --workspace
@@ -79,12 +79,16 @@ license-analyzer compare --reference <dir>
 license-analyzer validate-contract
 license-analyzer check-contract-change --base origin/main
 license-analyzer report
+license-analyzer package-audit
 license-analyzer mcp
 ```
 
 Global options: `--path`, `--contract`, `--provenance`, `--base`, `--head`,
 `--format human|json`, `--strict`, `--all-features`, `--allow-network`,
-`--allow-initial-contract`, `--use-mode`, `--max-file-bytes`.
+`--allow-initial-contract`, `--use-mode`, `--max-file-bytes`, `--approval-evidence`.
+
+Trusted approvals must come from outside the candidate worktree; approvals written inside
+the candidate contract are reported as unverified and never clear a blocker.
 
 JSON is written to stdout only; logs and failures go to stderr. See
 [docs/cli.md](docs/cli.md).
@@ -128,6 +132,8 @@ escapes are rejected. See [docs/mcp.md](docs/mcp.md).
 - [Supported licenses](docs/supported-licenses.md)
 - [Limitations](docs/limitations.md)
 - [Dogfooding results](docs/dogfooding.md)
+- [Issue #1 mapping](docs/issue-1-mapping.md)
+- [Distribution and release preparation](docs/package-release.md)
 - [Security policy](SECURITY.md)
 - [Contributing](CONTRIBUTING.md)
 - [Changelog](CHANGELOG.md)

@@ -38,7 +38,7 @@ disposition, so it cannot turn a merge blocker into a pass.
 | LIC050 | Code similarity | Token-based similarity exceeded the threshold. Triage only, not proof of copying. |
 | LIC060 | Contract missing or invalid | The contract could not be loaded, parsed or validated, or the trusted base is unavailable. |
 | LIC061 | Contract weakening | The candidate contract weakened the trusted base without a valid owner approval. |
-| LIC062 | Approval problem | An approval is missing, incomplete, automated, or bound to another HEAD/digest. |
+| LIC062 | Approval problem | An approval is missing, unverified, incomplete, automated, or bound to another HEAD/repository/digest. Candidate-declared approvals are always unverified. |
 | LIC063 | Stale evidence | Evidence was produced for another HEAD or an earlier tool/contract version. |
 | LIC064 | Contract change information | A non-blocking contract change was recorded. |
 | LIC070 | Scope or coverage problem | The analyzed scope is empty, too small, excluded, or a required analysis did not run. |
@@ -52,9 +52,21 @@ disposition, so it cannot turn a merge blocker into a pass.
 | `ANALYSIS_INCOMPLETE` | At least one requested analysis failed, was unavailable, or could not cover the scope. |
 | `FAILED` | The run could not produce a usable analysis. |
 
-`COMPLETE` is not the same as "passed": a report can be complete with critical
-findings. Exit code 1 covers blocking findings; exit code 2 covers configuration
-errors and (with `--strict`) incomplete analysis.
+`COMPLETE` means only that the requested analyses ran and produced results. It is
+**not** a policy verdict and **not** a release verdict. Four states are kept separate:
+
+| State | Where it appears |
+| --- | --- |
+| Analysis completion | `status` (`COMPLETE` / `ANALYSIS_INCOMPLETE` / `FAILED`) |
+| Contract compliance | `LIC030`, `LIC032`, `LIC033`, `LIC061` and the summary merge-blocker count |
+| Provenance verification | `LIC040`, `LIC041`, `LIC062`, `LIC063` per ledger entry |
+| Release readiness | `package-audit`, CI, owner approval; never implied by `status` |
+
+A report can be `COMPLETE` with `UNVERIFIED` provenance (a medium follow-up), or
+`ANALYSIS_INCOMPLETE` with no policy violations. Consumers must not treat `COMPLETE`
+as a pass.
+Exit code 1 covers blocking findings; exit code 2 covers configuration errors and
+(with `--strict`) incomplete analysis.
 
 ## Explain
 

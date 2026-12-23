@@ -26,6 +26,24 @@ Short notices (e.g. one GPL header line) are deliberately reported at medium
 confidence and are not treated as the complete license text. Unknown text is
 reported as unknown, never guessed.
 
+### Corpus verification (using the SPDX license list bundled by the `spdx` crate)
+
+- All 14 supported licenses' official SPDX texts: **14 / 14 detected**.
+- Cross-match measurement against the other 747 official texts: **97 texts** are
+  reported as one of the supported ids at medium or higher confidence. Many are
+  variants of the same family (e.g. `BSD-2-Clause-Patent` reported as
+  `BSD-2-Clause`), but some are more restrictive variants. This is why the tool
+  treats text identification as a **candidate generator**, not a determination.
+- Variant markers (advertising clause, Affero, Lesser, Eclipse, OpenSSL,
+  additional restrictions, ...) downgrade affected matches to low confidence.
+  Known high-risk variants (`BSD-4-Clause`, `OpenSSL`, `AGPL-1.0`,
+  `MPL-2.0-no-copyleft-exception`) are regression-tested to not be reported as a
+  supported base license at medium+ confidence.
+- A low-confidence match does not satisfy a Cargo declaration as if it were a
+  confirmed identification.
+
+Precision and recall on arbitrary real-world texts are **not** claimed.
+
 SPDX expressions are parsed by the `spdx` crate against the bundled SPDX license
 list (version shown in report tool evidence). `AND`, `OR`, `WITH`, parentheses,
 `+`/`-or-later`, `LicenseRef-` and `DocumentRef-` are supported. Non-SPDX legacy

@@ -32,6 +32,8 @@ pub struct AnalysisRequest {
     pub allow_initial_contract: bool,
     /// Use identifier-erasing mode for cross-language similarity.
     pub cross_language: bool,
+    /// Externally supplied approval evidence (must be outside the root).
+    pub approval_evidence: Option<PathBuf>,
 }
 
 impl Default for AnalysisRequest {
@@ -52,6 +54,7 @@ impl Default for AnalysisRequest {
             require_contract: true,
             allow_initial_contract: false,
             cross_language: false,
+            approval_evidence: None,
         }
     }
 }

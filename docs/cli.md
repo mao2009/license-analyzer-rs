@@ -22,6 +22,7 @@ license-analyzer [GLOBAL OPTIONS] <COMMAND>
 | `--allow-initial-contract` | off | Accept a base ref that has no contract yet. |
 | `--use-mode <MODE>` | `static-link` | Assumed dependency use: `static-link`, `dynamic-link`, `separate-process`, `source-reuse`, `binary-distribution`, `source-distribution`. |
 | `--max-file-bytes <N>` | 8 MiB | Maximum text file size analyzed. |
+| `--approval-evidence <FILE>` | none | Trusted approval evidence JSON, supplied from outside the candidate worktree. Candidate-declared approvals are never trusted. |
 
 ## Commands
 
@@ -60,6 +61,13 @@ verification state, approvals) and checks origin allow-lists and file coverage.
 Token-based similarity between project source files and a reference tree.
 A CLI reference may be outside the project root (explicit operator input).
 `--cross-language` erases identifiers and uses shorter token windows.
+
+### `package-audit`
+
+Runs `cargo package --list` for every workspace crate and reports: license/NOTICE
+inclusion, distributed files that are excluded from analysis, binary assets, publish
+order, and internal path dependencies without a version. Name availability is not
+checked offline.
 
 ### `validate-contract`
 

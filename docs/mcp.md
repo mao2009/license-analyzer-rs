@@ -42,7 +42,7 @@ Protocol version: `2024-11-05`. Methods: `initialize`, `tools/list`, `tools/call
 | --- | --- | --- |
 | `scan_licenses` | License files, declarations, headers | `path`, `contract` |
 | `analyze_dependencies` | Cargo dependency graph | `path`, `contract`, `all_features` |
-| `check_policy` | Full contract check | `path`, `contract`, `base`, `head`, `provenance` |
+| `check_policy` | Full contract check. No approval evidence can be supplied: contract approvals are unverified in MCP. | `path`, `contract`, `base`, `head`, `provenance` |
 | `explain_finding` | Documented meaning of a diagnostic id | `id` |
 | `get_provenance` | Ledger validation and coverage | `path`, `provenance` |
 | `compare_sources` | Similarity against an in-root reference | `path`, `reference`, `cross_language` |
