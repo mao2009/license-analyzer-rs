@@ -205,6 +205,18 @@ fn is_binary_asset(rel: &str) -> bool {
     )
 }
 
+/// Paths that are never source, regardless of the contract.
+const BUILTIN_EXCLUDES: &[(&str, &str)] = &[
+    ("target/**", "build artifacts are not source"),
+    (
+        "**/target/**",
+        "nested build artifacts (e.g. fuzz/target) are not source",
+    ),
+    ("**/__pycache__/**", "interpreter caches are not source"),
+    ("**/*.pyc", "interpreter caches are not source"),
+    (".git/**", "version control metadata is not source"),
+];
+
 /// Scan license evidence in the project tree. Read-only and deterministic.
 pub fn scan_project(root: &SafeRoot, contract: &Contract, options: &ScanOptions) -> ScanResult {
     let mut result = ScanResult::default();
@@ -219,6 +231,15 @@ pub fn scan_project(root: &SafeRoot, contract: &Contract, options: &ScanOptions)
             origin: "contract".into(),
         })
         .collect();
+    // Build output and interpreter caches are not source and must not be
+    // walked: a nested `fuzz/target` is otherwise analyzed as project files.
+    for (pattern, reason) in BUILTIN_EXCLUDES {
+        excludes.push(ScopeExclusion {
+            pattern: (*pattern).into(),
+            reason: (*reason).into(),
+            origin: "builtin".into(),
+        });
+    }
     let walk_options = WalkOptions {
         excludes: excludes.clone(),
         max_files: options.max_files,
@@ -1084,17 +1105,7 @@ pub fn scan_project(root: &SafeRoot, contract: &Contract, options: &ScanOptions)
         );
     }
 
-    let mut excluded = excludes;
-    for ex in [
-        ("target/**", "build artifacts are not source"),
-        (".git/**", "version control metadata is not source"),
-    ] {
-        excluded.push(ScopeExclusion {
-            pattern: ex.0.into(),
-            reason: ex.1.into(),
-            origin: "builtin".into(),
-        });
-    }
+    let excluded = excludes;
     let mut unsupported = Vec::new();
     if !result.binary_assets.is_empty() {
         unsupported.push(UnsupportedArea {

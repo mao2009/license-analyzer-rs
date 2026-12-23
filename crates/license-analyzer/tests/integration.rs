@@ -964,6 +964,19 @@ fn license_carriers_are_text_documents_and_structured_license_info_is_parsed() {
     )
     .unwrap();
     std::fs::write(root.join("src/lib.rs"), "pub fn x() {}\n").unwrap();
+    // Build output is not source, wherever the target directory lives.
+    std::fs::create_dir_all(root.join("fuzz/target/release")).unwrap();
+    std::fs::write(
+        root.join("fuzz/target/release/blob.rlib"),
+        [0u8, 159, 146, 150],
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("scripts/__pycache__")).unwrap();
+    std::fs::write(
+        root.join("scripts/__pycache__/gate.pyc"),
+        [0u8, 159, 146, 150],
+    )
+    .unwrap();
 
     let mut req = request(root);
     req.contract_path = "missing.toml".into();
@@ -1002,4 +1015,8 @@ fn license_carriers_are_text_documents_and_structured_license_info_is_parsed() {
         .as_deref()
         .map(|p| p == "scripts/license-analyze.sh")
         .unwrap_or(false)));
+    assert!(!scan
+        .binary_assets
+        .iter()
+        .any(|p| p.starts_with("fuzz/target/") || p.starts_with("scripts/__pycache__/")));
 }
