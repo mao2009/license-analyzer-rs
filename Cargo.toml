@@ -7,7 +7,7 @@ members = [
     "crates/license-mcp",
 ]
 resolver = "2"
-exclude = ["fixtures"]
+exclude = ["fixtures", "fuzz"]
 
 [workspace.package]
 version = "0.1.0"

@@ -76,3 +76,8 @@ Exit code 1 covers blocking findings; exit code 2 covers configuration errors an
 ```sh
 license-analyzer explain LIC030
 ```
+
+Every diagnostic also carries `identity` (logical finding identity: rule,
+file/subject, detected value) and `fingerprint` (exact content, encoding
+version 2). A baseline or approval is bound to the fingerprint; see
+[cli.md](cli.md#schema-and-fingerprint-versions).
