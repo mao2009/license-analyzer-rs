@@ -96,7 +96,7 @@ impl LockfileInfo {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DependencyCounts {
     pub packages: usize,
     pub workspace_members: usize,
@@ -133,6 +133,12 @@ impl DependencyReport {
 
     pub fn is_complete(&self) -> bool {
         self.status == "COMPLETE"
+    }
+
+    /// No Cargo manifest exists at the analysis root, so there is no dependency
+    /// graph to resolve. This is not a failure and not a clean graph.
+    pub fn is_not_applicable(&self) -> bool {
+        self.status == "NOT_APPLICABLE"
     }
 }
 
@@ -250,6 +256,43 @@ fn cargo_metadata(root: &SafeRoot, options: &DependencyOptions) -> Result<Metada
 /// Run dependency analysis. Failures are reported as diagnostics and an
 /// incomplete status; they are never silently treated as an empty graph.
 pub fn analyze_dependencies(root: &SafeRoot, options: &DependencyOptions) -> DependencyReport {
+    let feature_selection = if options.all_features {
+        "all-features"
+    } else {
+        "default-features"
+    }
+    .to_string();
+
+    // A project without a Cargo manifest has no Rust dependency graph. Report
+    // that explicitly: running `cargo metadata` here would only produce a
+    // resolution failure, which is not the same thing as a missing analysis.
+    if !root.root().join("Cargo.toml").is_file() {
+        return DependencyReport {
+            status: "NOT_APPLICABLE".into(),
+            workspace_root: root.root().display().to_string(),
+            feature_selection,
+            packages: Vec::new(),
+            edges: Vec::new(),
+            declared: Vec::new(),
+            lockfile: LockfileInfo::default(),
+            counts: DependencyCounts::default(),
+            diagnostics: vec![Diagnostic::new(
+                "LIC025",
+                Severity::Info,
+                "Dependency analysis not applicable",
+                "No Cargo.toml at the analysis root; this is not a Rust/Cargo project.",
+            )
+            .disposition(Disposition::Optional)
+            .detected("Cargo.toml not found")
+            .rationale(
+                "There is no Cargo dependency graph to resolve, so no dependency license \
+                 conclusion is claimed.",
+            )
+            .unverified("dependency licenses (no Cargo manifest)")
+            .suggestion("analyze dependencies with the project's actual package manager")],
+        };
+    }
+
     let mut diagnostics = Vec::new();
     let lockfile = read_lockfile(root, options.max_lockfile_bytes);
     if !lockfile.present {
@@ -586,11 +629,7 @@ pub fn analyze_dependencies(root: &SafeRoot, options: &DependencyOptions) -> Dep
     DependencyReport {
         status: status.to_string(),
         workspace_root,
-        feature_selection: if options.all_features {
-            "all-features".into()
-        } else {
-            "default-features".into()
-        },
+        feature_selection,
         packages,
         edges,
         declared,
@@ -636,8 +675,31 @@ mod tests {
     }
 
     #[test]
+    fn missing_manifest_is_not_applicable_not_a_blocker() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = SafeRoot::new(dir.path()).unwrap();
+        let report = analyze_dependencies(&root, &DependencyOptions::default());
+        assert_eq!(report.status, "NOT_APPLICABLE");
+        assert!(report.is_not_applicable());
+        assert!(!report.is_complete());
+        assert!(report.packages.is_empty());
+        assert!(report
+            .diagnostics
+            .iter()
+            .any(|d| d.id == "LIC025" && d.severity == Severity::Info));
+        assert!(!report
+            .diagnostics
+            .iter()
+            .any(|d| d.id == "LIC020" || d.id == "LIC021"));
+        assert!(report.diagnostics.iter().all(|d| !d.is_merge_blocker()));
+    }
+
+    #[test]
     fn metadata_failure_is_diagnostic_not_empty_success() {
         let dir = tempfile::tempdir().unwrap();
+        // A manifest exists, so dependency analysis applies; the manifest is
+        // deliberately invalid so cargo metadata fails.
+        std::fs::write(dir.path().join("Cargo.toml"), "not a manifest").unwrap();
         let root = SafeRoot::new(dir.path()).unwrap();
         let report = analyze_dependencies(&root, &DependencyOptions::default());
         assert_eq!(report.status, "ANALYSIS_INCOMPLETE");

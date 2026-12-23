@@ -90,6 +90,32 @@ fn scan_json_is_pure_json_and_schema_shaped() {
 }
 
 #[test]
+fn dependencies_without_cargo_manifest_are_not_applicable() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("main.c"), "int main(void) { return 0; }\n").unwrap();
+    let out = run_in(dir.path(), &["--format", "json", "dependencies"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(value["status"], "COMPLETE");
+    assert_eq!(value["details"]["status"], "NOT_APPLICABLE");
+    let diagnostics = value["diagnostics"].as_array().unwrap();
+    assert!(diagnostics.iter().any(|d| d["id"] == "LIC025"));
+    assert!(!diagnostics
+        .iter()
+        .any(|d| d["id"] == "LIC020" || d["id"] == "LIC021"));
+    assert_eq!(value["summary"]["merge_blockers"], 0);
+    let tools = value["evidence"]["tools"].as_array().unwrap();
+    assert!(tools
+        .iter()
+        .any(|t| t["name"] == "cargo metadata" && t["status"] == "SKIPPED"));
+}
+
+#[test]
 fn check_on_fixture_reports_denied_license_and_exits_one() {
     let project = fixture_project();
     let out = run(&[

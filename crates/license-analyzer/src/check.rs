@@ -269,6 +269,8 @@ pub fn run_dependencies(request: AnalysisRequest) -> AnalysisOutcome {
         version: None,
         status: if report.is_complete() {
             "USED"
+        } else if report.is_not_applicable() {
+            "SKIPPED"
         } else {
             "FAILED"
         }
@@ -278,7 +280,7 @@ pub fn run_dependencies(request: AnalysisRequest) -> AnalysisOutcome {
             report.counts.packages, report.feature_selection
         )),
     });
-    if !report.is_complete() {
+    if !report.is_complete() && !report.is_not_applicable() {
         b.incomplete = true;
     }
     b.scope.analyzed_files = report.counts.packages;
@@ -1764,13 +1766,20 @@ pub fn run_check(request: AnalysisRequest) -> AnalysisOutcome {
         b.extra_tools.push(ToolEvidence {
             name: "cargo metadata".into(),
             version: None,
-            status: if deps.is_complete() { "USED" } else { "FAILED" }.into(),
+            status: if deps.is_complete() {
+                "USED"
+            } else if deps.is_not_applicable() {
+                "SKIPPED"
+            } else {
+                "FAILED"
+            }
+            .into(),
             detail: Some(format!(
                 "{} packages, feature selection {}",
                 deps.counts.packages, deps.feature_selection
             )),
         });
-        if !deps.is_complete() {
+        if !deps.is_complete() && !deps.is_not_applicable() {
             b.incomplete = true;
         }
         evaluate_dependency_policy(&mut b, &deps);
@@ -1884,6 +1893,7 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
     DiagnosticDoc { id: "LIC022", title: "Package missing from lockfile", meaning: "The resolve graph and Cargo.lock disagree." },
     DiagnosticDoc { id: "LIC023", title: "Duplicate crate names", meaning: "Multiple versions of one crate are resolved; identity must include the version." },
     DiagnosticDoc { id: "LIC024", title: "Dependency license unknown", meaning: "A package declares neither license nor license-file." },
+    DiagnosticDoc { id: "LIC025", title: "Dependency analysis not applicable", meaning: "No Cargo manifest exists at the analysis root, so no Rust dependency graph was checked." },
     DiagnosticDoc { id: "LIC030", title: "Denied license", meaning: "A dependency or file uses a license the contract denies." },
     DiagnosticDoc { id: "LIC031", title: "Conditional license / obligations", meaning: "A license is allowed only under conditions that were not verified, or technical obligations were collected." },
     DiagnosticDoc { id: "LIC032", title: "License not covered by policy", meaning: "Fail-closed: no allow/deny/conditional rule matched." },
