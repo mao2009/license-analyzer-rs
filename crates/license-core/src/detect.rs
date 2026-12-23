@@ -163,7 +163,7 @@ pub fn license_file_kind(file_name: &str) -> Option<LicenseFileKind> {
 /// Structured metadata document whose license information is machine readable.
 pub fn is_structured_carrier(file_name: &str) -> bool {
     let lower = file_name.to_ascii_lowercase();
-    ["json", "yaml", "yml", "toml", "xml"]
+    ["json", "yaml", "yml", "toml", "xml", "spdx"]
         .iter()
         .any(|ext| lower.ends_with(&format!(".{ext}")))
 }
@@ -1009,6 +1009,13 @@ mod tests {
         assert_eq!(
             structured_license_expressions(toml, "Cargo.toml"),
             vec!["MIT"]
+        );
+
+        let spdx_tag_value =
+            "SPDXVersion: SPDX-2.3\nLicenseID: LicenseRef-Custom\nLicenseConcluded: MIT\n";
+        assert_eq!(
+            structured_license_expressions(spdx_tag_value, "LICENSE.spdx"),
+            vec!["LicenseRef-Custom", "MIT"]
         );
 
         let yaml = "name: x\nlicense: BSD-3-Clause\n";
