@@ -61,14 +61,18 @@ This file states what the tool cannot do. Nothing here is a hidden assumption.
 
 ## Distribution audit
 
-- `cargo package` contents are not executed/inspected in v0.1.0. Declared
-  `license-file` existence and binary assets are checked; package `include`/`exclude`
-  effects on LICENSE/NOTICE are not fully verified.
+- `cargo package --list` contents are inspected by `package-audit`, but packages
+  are not built or executed for every crate in v0.1.0 (only the leaf crate can be
+  verified before the internal crates are published). `--no-verify` success is never
+  treated as build verification.
 - License text embedded in binaries, ROMs or fonts is not recovered.
 - Generated files are not distinguished from hand-written files beyond file type.
 
 ## Evidence and approvals
 
+- The "AI cannot approve" rule is a name heuristic plus a required owner/legal role;
+  it is not authentication. Identity and role are only as trustworthy as the external
+  evidence source. An owner allowlist or GitHub-backed identity is future work.
 - Evidence is bound to HEAD and digests, but the tool cannot prove that a human
   approval came from the claimed person. Trusted approval evidence must be produced
   outside the candidate worktree by a trusted workflow; the tool validates its binding,

@@ -6,7 +6,7 @@
 //! and the policy digest.
 
 use crate::approval::{TrustedApproval, TrustedApprovalDocument};
-use crate::load::{contract_digest, ContractError};
+use crate::load::contract_digest;
 use crate::model::Contract;
 use license_core::diagnostic::Severity;
 use serde::{Deserialize, Serialize};
@@ -151,6 +151,12 @@ impl<'a> Builder<'a> {
                                 self.head,
                                 self.repository,
                             ) {
+                                None if wildcard && severity == Severity::Critical => {
+                                    problem = Some(
+                                        "a wildcard approval cannot clear a CRITICAL change; use a subject-specific approval"
+                                            .into(),
+                                    )
+                                }
                                 None => approved = true,
                                 Some(p) => problem = Some(p),
                             }
@@ -844,21 +850,6 @@ impl ContractDiff {
     }
 }
 
-/// Validate that a diff was computed against the expected base digest.
-pub fn assert_base_digest(diff: &ContractDiff, expected: &str) -> Result<(), ContractError> {
-    let expected = expected.strip_prefix("sha256:").unwrap_or(expected);
-    let actual = diff
-        .base_digest
-        .strip_prefix("sha256:")
-        .unwrap_or(&diff.base_digest);
-    if expected != actual {
-        return Err(ContractError::Invalid(format!(
-            "trusted base digest mismatch: expected {expected}, got {actual}"
-        )));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1140,6 +1131,22 @@ mod tests {
         let d = compare(&base, &candidate, Some(HEAD), None);
         assert!(!d.weakening);
         assert_eq!(d.merge_blockers, 0);
+    }
+
+    #[test]
+    fn wildcard_approval_cannot_clear_a_critical_change() {
+        let base = default_contract();
+        let mut candidate = base.clone();
+        candidate.policy.denied.retain(|l| l != "GPL-3.0-only");
+        let trusted = evidence(&candidate, HEAD, vec![owner("*")]);
+        let d = compare(&base, &candidate, Some(HEAD), Some(&trusted));
+        let change = d
+            .changes
+            .iter()
+            .find(|c| c.id == "CONTRACT_DENIED_LICENSE_REMOVED")
+            .unwrap();
+        assert!(!change.approved);
+        assert!(d.merge_blockers >= 1);
     }
 
     #[test]

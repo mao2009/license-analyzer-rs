@@ -38,6 +38,31 @@ pub fn normalize_rel_path(path: &str) -> String {
         .join("/")
 }
 
+/// Validate a git ref before passing it to `git`. It must not look like an
+/// option and may only use characters valid in refs.
+pub fn validate_git_ref(reference: &str) -> Result<(), String> {
+    if reference.is_empty()
+        || reference.starts_with('-')
+        || reference.contains("..")
+        || !reference
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-'))
+    {
+        return Err(format!("invalid git ref: '{reference}'"));
+    }
+    Ok(())
+}
+
+/// Validate a git object id (short or full SHA-1/SHA-256).
+pub fn validate_head_sha(value: &str) -> Result<(), String> {
+    if !(7..=64).contains(&value.len()) || !value.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!(
+            "invalid HEAD '{value}': expected 7-64 hex characters"
+        ));
+    }
+    Ok(())
+}
+
 /// Deterministic, locale independent lowercase.
 pub fn ascii_lower(s: &str) -> String {
     s.chars()

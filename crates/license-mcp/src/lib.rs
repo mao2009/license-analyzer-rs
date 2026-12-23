@@ -66,16 +66,14 @@ impl Server {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
         if let Some(base) = &base_ref {
-            validate_git_ref(base)?;
+            license_core::util::validate_git_ref(base).map_err(|e| e.to_string())?;
         }
         let head = args
             .get("head")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
         if let Some(head) = &head {
-            if head.len() < 7 || head.len() > 64 || !head.chars().all(|c| c.is_ascii_hexdigit()) {
-                return Err("head must be a git SHA (7-64 hex characters)".into());
-            }
+            license_core::util::validate_head_sha(head).map_err(|e| e.to_string())?;
         }
         Ok(AnalysisRequest {
             root,
@@ -224,18 +222,6 @@ fn policy_value(outcome: &AnalysisOutcome) -> Value {
         "compatibility": outcome.compatibility,
         "contract_diff": outcome.contract_diff,
     })
-}
-
-fn validate_git_ref(reference: &str) -> Result<(), String> {
-    if reference.is_empty()
-        || reference.starts_with('-')
-        || !reference
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-'))
-    {
-        return Err(format!("invalid git ref: '{reference}'"));
-    }
-    Ok(())
 }
 
 fn error_response(id: Value, code: i64, message: &str) -> Value {

@@ -107,6 +107,7 @@ pub fn git_info(root: &std::path::Path) -> GitInfo {
 }
 
 pub fn git_show(root: &std::path::Path, reference: &str, path: &str) -> Result<String, String> {
+    license_core::util::validate_git_ref(reference)?;
     run_git(root, &["show", &format!("{reference}:{path}")])
 }
 
@@ -145,13 +146,31 @@ impl AnalysisContext {
             }
         };
         let git = git_info(root.root());
-        let head = request.head.clone().or_else(|| git.head.clone());
-        let head_source = if request.head.is_some() {
-            "explicit --head".to_string()
-        } else if git.head.is_some() {
-            "git rev-parse HEAD".to_string()
-        } else {
-            "unavailable".to_string()
+        // A caller-supplied HEAD is only a claim. If it disagrees with the
+        // actual checkout, the actual HEAD wins and the mismatch is reported.
+        let (head, head_source) = match (&request.head, &git.head) {
+            (Some(claimed), Some(actual)) if claimed != actual => {
+                diagnostics.push(
+                    Diagnostic::new(
+                        "LIC063",
+                        Severity::Major,
+                        "Supplied HEAD does not match the checkout",
+                        format!("--head {claimed} but git HEAD is {actual}"),
+                    )
+                    .disposition(Disposition::MergeBlocker)
+                    .detected(claimed.clone())
+                    .rationale(
+                        "Approval binding against a claimed HEAD that is not checked out would be meaningless.",
+                    ),
+                );
+                (
+                    Some(actual.clone()),
+                    "git rev-parse HEAD (--head rejected)".to_string(),
+                )
+            }
+            (Some(claimed), _) => (Some(claimed.clone()), "explicit --head".to_string()),
+            (None, Some(actual)) => (Some(actual.clone()), "git rev-parse HEAD".to_string()),
+            (None, None) => (None, "unavailable".to_string()),
         };
 
         let (contract, contract_error) = match load_contract(&root, &request.contract_path) {
@@ -239,19 +258,10 @@ impl AnalysisContext {
                 message: err.clone(),
             });
         }
-        let approval = self
-            .contract
-            .as_ref()
-            .and_then(|c| c.approvals.first())
-            .map(|a| ApprovalBinding {
-                repository: a.repository.clone(),
-                target_head: a.target_head.clone(),
-                contract_digest: a.contract_digest.clone(),
-                subject: a.subject.clone(),
-                approver: a.approver.clone(),
-                approver_role: a.role.clone(),
-                conditions: a.conditions.clone(),
-            });
+        // Approval evidence is only reported when it came from the trusted
+        // external document; candidate-declared approvals are never presented
+        // as verified evidence.
+        let approval: Option<ApprovalBinding> = None;
         Evidence {
             head_sha: self.head.clone(),
             worktree_dirty: self.git.dirty,

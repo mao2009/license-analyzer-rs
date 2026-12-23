@@ -3,7 +3,7 @@ use crate::package_audit::{audit_packages, PackageAuditOptions, PackageAuditRepo
 use crate::scan::{scan_project, ScanOptions, ScanResult};
 use license_contract::{
     compare_contracts, default_contract, load_contract, load_trusted_approvals, parse_contract,
-    Contract, ContractApproval, ContractDiff, Exception,
+    Contract, ContractApproval, ContractDiff, Exception, TrustedApprovalDocument,
 };
 use license_core::compat::{
     evaluate_expression, CompatibilityContext, CompatibilityStatus, ExpressionAssessment, UseMode,
@@ -12,11 +12,13 @@ use license_core::deps::{
     analyze_dependencies, DependencyOptions, DependencyPackage, DependencyReport,
 };
 use license_core::diagnostic::{
-    AnalysisStatus, Diagnostic, Disposition, Evidence, ExecutionFailure, Location, Report, Scope,
-    Severity, Summary, ToolEvidence,
+    AnalysisStatus, ApprovalBinding, Diagnostic, Disposition, Evidence, ExecutionFailure, Location,
+    Report, Scope, Severity, Summary, ToolEvidence,
 };
 use license_core::fsutil::{walk, SafeRoot, WalkOptions};
-use license_core::provenance::{load_ledger, validate_ledger, ProvenanceEntry, ProvenanceLedger};
+use license_core::provenance::{
+    load_ledger, validate_ledger, ProvenanceEntry, ProvenanceError, ProvenanceLedger,
+};
 use license_core::similarity::{
     compare_sources, IdentifierMode, SimilarityOptions, SimilarityReport,
 };
@@ -59,6 +61,7 @@ struct OutcomeBuilder {
     input_digest: Option<String>,
     extra_tools: Vec<ToolEvidence>,
     extra_failures: Vec<ExecutionFailure>,
+    trusted_approval: Option<TrustedApprovalDocument>,
     incomplete: bool,
     failed: bool,
 }
@@ -85,6 +88,7 @@ impl OutcomeBuilder {
             input_digest: None,
             extra_tools: Vec::new(),
             extra_failures: Vec::new(),
+            trusted_approval: None,
             incomplete,
             failed: false,
         }
@@ -165,6 +169,19 @@ impl OutcomeBuilder {
         evidence.input_digest = self.input_digest;
         evidence.tools.extend(self.extra_tools);
         evidence.execution_failures.extend(self.extra_failures);
+        if let Some(trusted) = &self.trusted_approval {
+            if let Some(approval) = trusted.approvals.first() {
+                evidence.approval = Some(ApprovalBinding {
+                    repository: trusted.repository.clone(),
+                    target_head: trusted.target_head.clone(),
+                    contract_digest: trusted.contract_digest.clone(),
+                    subject: approval.subject.clone(),
+                    approver: approval.approver.clone(),
+                    approver_role: approval.role.clone(),
+                    conditions: approval.conditions.clone(),
+                });
+            }
+        }
         let mut report = Report::new(self.scope, evidence, self.diagnostics);
         if self.incomplete {
             report.status = AnalysisStatus::AnalysisIncomplete;
@@ -403,17 +420,25 @@ fn provenance_analysis(
             b.provenance = Some(ledger);
         }
         Err(err) => {
-            if required {
+            let not_found = matches!(err, ProvenanceError::NotFound(_));
+            if required || !not_found {
+                b.incomplete = true;
                 b.add([Diagnostic::new(
                     "LIC041",
                     Severity::Major,
-                    "Provenance ledger is required but unavailable",
+                    if not_found {
+                        "Provenance ledger is required but unavailable"
+                    } else {
+                        "Provenance ledger could not be read"
+                    },
                     err.to_string(),
                 )
                 .disposition(Disposition::MergeBlocker)
                 .detected(rel.clone())
-                .rationale("Coverage is required by the contract; absence is not a pass.")
-                .suggestion("create provenance.toml or disable coverage.require_provenance with owner approval")]);
+                .rationale(
+                    "A required ledger, or a present but unreadable/invalid ledger, is not an absent optional input.",
+                )
+                .suggestion("fix provenance.toml, or disable coverage.require_provenance with owner approval")]);
             } else {
                 b.add([Diagnostic::new(
                     "LIC041",
@@ -423,7 +448,7 @@ fn provenance_analysis(
                 )
                 .disposition(Disposition::Optional)
                 .detected(rel.clone())
-                .rationale("Provenance analysis was not requested.")]);
+                .rationale("Provenance analysis was not requested and no ledger exists.")]);
             }
         }
     }
@@ -987,8 +1012,9 @@ fn evaluate_dependency_policy(b: &mut OutcomeBuilder, deps: &DependencyReport) {
         }
 
         let assessment_rationale: String = assessment
-            .per_term
+            .selected_term_indices
             .iter()
+            .filter_map(|i| assessment.per_term.get(*i))
             .map(|t| format!("[{}] {} ({})", t.rule_id, t.rationale, t.status))
             .collect::<Vec<_>>()
             .join(" | ");
@@ -1038,6 +1064,38 @@ fn evaluate_dependency_policy(b: &mut OutcomeBuilder, deps: &DependencyReport) {
                 .disposition(Disposition::MergeBlocker)
                 .detected(assessment.status.to_string())
                 .rationale(assessment_rationale)]);
+            }
+            CompatibilityStatus::ProvenanceUnknown => {
+                let mut d = Diagnostic::new(
+                    "LIC033",
+                    Severity::Major,
+                    "License compatibility is unknown",
+                    format!("{} {} ({license})", package.name, package.version),
+                )
+                .at(Location::file(&package.manifest_path))
+                .disposition(Disposition::FollowUp)
+                .detected(assessment.status.to_string())
+                .rationale(assessment_rationale);
+                d.conditions = assessment.conditions.clone();
+                d.unverified = vec![
+                    "the license is not in the compatibility matrix; it was not assumed compatible"
+                        .into(),
+                ];
+                b.add([d]);
+            }
+            CompatibilityStatus::ConditionallyCompatible => {
+                let mut d = Diagnostic::new(
+                    "LIC031",
+                    Severity::Medium,
+                    "License compatibility is conditional",
+                    format!("{} {} ({license})", package.name, package.version),
+                )
+                .at(Location::file(&package.manifest_path))
+                .disposition(Disposition::FollowUp)
+                .detected(assessment.status.to_string())
+                .rationale(assessment_rationale);
+                d.conditions = assessment.conditions.clone();
+                b.add([d]);
             }
             _ => {}
         }
@@ -1117,7 +1175,10 @@ fn contract_change_analysis(b: &mut OutcomeBuilder) {
             Ok(base) => {
                 let trusted = match &b.ctx.request.approval_evidence {
                     Some(path) => match load_trusted_approvals(path, b.ctx.root.root()) {
-                        Ok(doc) => Some(doc),
+                        Ok(doc) => {
+                            b.trusted_approval = Some(doc.clone());
+                            Some(doc)
+                        }
                         Err(err) => {
                             b.incomplete = true;
                             b.add([Diagnostic::new(
@@ -1375,6 +1436,18 @@ pub fn run_contract_change(request: AnalysisRequest) -> AnalysisOutcome {
     if b.ctx.contract.is_none() {
         return b.finish();
     }
+    if b.ctx.request.base_ref.is_none() {
+        b.incomplete = true;
+        b.add([Diagnostic::new(
+            "LIC060",
+            Severity::Critical,
+            "No trusted base was supplied",
+            "check-contract-change requires --base; without it no contract comparison is possible.",
+        )
+        .disposition(Disposition::MergeBlocker)
+        .rationale("A command whose purpose is comparison must not report a clean result when it compared nothing.")]);
+        return b.finish();
+    }
     contract_change_analysis(&mut b);
     b.finish()
 }
@@ -1429,6 +1502,7 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
     DiagnosticDoc { id: "LIC063", title: "Stale evidence", meaning: "Evidence was produced for another HEAD or an earlier tool/contract version." },
     DiagnosticDoc { id: "LIC064", title: "Contract change information", meaning: "A non-blocking contract change was recorded." },
     DiagnosticDoc { id: "LIC070", title: "Scope or coverage problem", meaning: "The analyzed scope is empty, too small, excluded, or a required analysis did not run." },
+    DiagnosticDoc { id: "LIC080", title: "Distribution package problem", meaning: "A license or NOTICE file is missing from the distribution, a shipped file is excluded from analysis, or an internal dependency cannot be published." },
     DiagnosticDoc { id: "LIC081", title: "Binary asset", meaning: "A binary/generated asset needs provenance and license review." },
 ];
 

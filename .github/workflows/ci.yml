@@ -139,7 +139,15 @@ jobs:
           git worktree add "$RUNNER_TEMP/trusted" "$BASE_SHA"
           cargo build --manifest-path "$RUNNER_TEMP/trusted/Cargo.toml" -p license-cli --release
           echo "TRUSTED_BIN=$RUNNER_TEMP/trusted/target/release/license-analyzer" >> "$GITHUB_ENV"
-      - name: Bootstrap approval
+      # Trusted verification runs BEFORE any candidate-built binary. Later
+      # candidate steps cannot change an already completed result.
+      - name: Contract change against trusted base
+        if: env.TRUSTED_ANALYZER == 'base'
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$TRUSTED_BIN" --path "$GITHUB_WORKSPACE" --base "$BASE_SHA" --head "$CANDIDATE_HEAD" check-contract-change
+      - name: Bootstrap approval and initial-contract check
         if: env.TRUSTED_ANALYZER == 'none'
         shell: bash
         env:
@@ -150,21 +158,15 @@ jobs:
             echo "::error::No trusted analyzer exists at the base commit. Owner bootstrap approval is required: set repository variable LICENSE_ANALYZER_BOOTSTRAP_APPROVED=true after reviewing this PR."
             exit 1
           fi
-          echo "::warning::Bootstrap mode: the candidate-built analyzer is used for the initial contract, with explicit owner approval."
+          echo "::warning::Bootstrap mode: the candidate-built analyzer is used ONLY for the initial contract, with explicit owner approval. This is not a trusted-base verification."
+          cargo run -p license-cli -- --path . --base "$BASE_SHA" --head "$CANDIDATE_HEAD" --allow-initial-contract check-contract-change
+      # Candidate functional verification is deliberately last. It is not a
+      # trust-boundary check and its result never clears a contract weakening.
       - name: Candidate analyzer functional check
         shell: bash
         run: |
           set -euo pipefail
           cargo run -p license-cli -- --path . check --format json > candidate-report.json
-      - name: Contract change against trusted base
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "$TRUSTED_ANALYZER" = "base" ]; then
-            "$TRUSTED_BIN" --path "$GITHUB_WORKSPACE" --base "$BASE_SHA" --head "$CANDIDATE_HEAD" check-contract-change
-          else
-            cargo run -p license-cli -- --path . --base "$BASE_SHA" --head "$CANDIDATE_HEAD" --allow-initial-contract check-contract-change
-          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -179,6 +181,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo package --workspace --list
+      - run: cargo run -p license-cli -- --path . package-audit
       # Only the leaf crate can be dry-run before the others are published.
       # Publishing is an owner decision.
       - run: cargo publish -p license-core --dry-run --no-verify --allow-dirty

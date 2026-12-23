@@ -427,30 +427,35 @@ pub fn assess(license: &str, ctx: &CompatibilityContext) -> CompatibilityAssessm
 
     // Public-domain dedication.
     if dep.family == LicenseFamily::PublicDomain {
-        return finish(
-            license,
-            ctx,
-            draft(
-                CompatibilityStatus::PolicySatisfied,
-                "PD-001",
-                "Public-domain dedication: the encoded attribution obligations are absent.",
-            )
-            .condition(
-                "CC0/Unlicense do not grant patent or trademark rights; verify third-party rights",
-            )
-            .reference(reference(
+        let upper = license.to_ascii_uppercase();
+        let mut d = draft(
+            CompatibilityStatus::PolicySatisfied,
+            "PD-001",
+            "Public-domain dedication: the encoded attribution obligations are absent.",
+        )
+        .condition(
+            "public-domain dedications do not grant patent or trademark rights; verify third-party rights",
+        );
+        if upper.starts_with("CC0-1.0") {
+            d = d.reference(reference(
                 "PD-001",
                 "https://creativecommons.org/publicdomain/zero/1.0/",
                 None,
                 "dependency uses CC0-1.0",
-            ))
-            .reference(reference(
+            ));
+        } else if upper.starts_with("UNLICENSE") {
+            d = d.reference(reference(
                 "PD-001",
                 "https://unlicense.org/",
                 None,
                 "dependency uses Unlicense",
-            )),
-        );
+            ));
+        } else {
+            d = d
+                .condition("the dedication text was not specifically reviewed")
+                .unverified("terms of this public-domain-like dedication");
+        }
+        return finish(license, ctx, d);
     }
 
     // Version-specific copyleft interactions come before family fallbacks.
@@ -474,19 +479,6 @@ pub fn assess(license: &str, ctx: &CompatibilityContext) -> CompatibilityAssessm
                     None,
                     "AGPL dependency combined with a GPL project",
                 )),
-            );
-        }
-        if target.is_gpl && !target.is_agpl && dep.is_agpl {
-            return finish(
-                license,
-                ctx,
-                draft(
-                    CompatibilityStatus::PotentialConflict,
-                    "AGPL-INTO-GPL",
-                    "AGPL adds a network-use copyleft term that a GPL project does not accept.",
-                )
-                .obligations(obligations)
-                .condition("legal review required"),
             );
         }
         if target_v == 2 && dep_v == 3 && !target.or_later {
@@ -620,6 +612,22 @@ pub fn assess(license: &str, ctx: &CompatibilityContext) -> CompatibilityAssessm
                     .unverified("whether relinkable objects are actually provided"),
                 );
             }
+            return finish(
+                license,
+                ctx,
+                draft(
+                    if ctx.use_mode == UseMode::SeparateProcess {
+                        CompatibilityStatus::ConditionallyCompatible
+                    } else {
+                        CompatibilityStatus::ObligationRequired
+                    },
+                    "LGPL-DISTRIBUTION",
+                    "LGPL obligations depend on the distribution form: provide the library source and a way to replace/relink it.",
+                )
+                .obligations(obligations)
+                .condition("confirm the distribution form and provide relinkable objects")
+                .unverified("whether relinkable objects are actually provided"),
+            );
         }
         if dep.is_gpl || dep.is_agpl {
             if ctx.use_mode == UseMode::SeparateProcess && !dep.is_agpl {
@@ -672,12 +680,21 @@ pub fn assess(license: &str, ctx: &CompatibilityContext) -> CompatibilityAssessm
             "Permissive license: include copyright and permission notices.",
         )
         .obligations(obligations.clone())
-        .reference(reference(
-            "PERM-ATTRIBUTION",
-            "https://opensource.org/license/mit",
-            None,
-            "permissive dependency is distributed",
-        ));
+        .reference(if license.to_ascii_uppercase().starts_with("MIT") {
+            reference(
+                "PERM-ATTRIBUTION",
+                "https://opensource.org/license/mit",
+                None,
+                "permissive dependency is distributed",
+            )
+        } else {
+            reference(
+                "PERM-ATTRIBUTION",
+                "https://spdx.org/licenses/",
+                None,
+                "permissive dependency is distributed; see the specific SPDX license text",
+            )
+        });
         if license.to_ascii_uppercase().starts_with("APACHE-2.0") {
             let mut with_notice = obligations.clone();
             with_notice.push(Obligation::conditional(
@@ -717,7 +734,7 @@ pub fn assess(license: &str, ctx: &CompatibilityContext) -> CompatibilityAssessm
                 .reference(reference(
                     "MPL-SECONDARY",
                     "https://www.mozilla.org/en-US/MPL/2.0/",
-                    Some("§10 secondary licenses"),
+                    Some("§3.3 and Exhibit B (secondary licenses)"),
                     "copyleft dependency inside an MPL project",
                 )),
             );
@@ -1215,6 +1232,18 @@ mod tests {
         )
         .unwrap();
         assert!(!a.unevaluated_exception);
+    }
+
+    #[test]
+    fn or_later_dependency_can_be_taken_as_newer_version() {
+        let c = CompatibilityContext::new("GPL-3.0-only", UseMode::StaticLink);
+        let a = assess_expression("GPL-2.0-or-later", &c).unwrap();
+        assert_eq!(
+            a.status,
+            CompatibilityStatus::ObligationRequired,
+            "{:?}",
+            a.per_term
+        );
     }
 
     #[test]

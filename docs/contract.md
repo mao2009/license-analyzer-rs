@@ -163,7 +163,10 @@ excluded so that adding an approval cannot invalidate the digest it approves.
 
 ## Weakening detection
 
-The candidate contract is compared against the contract at a trusted base ref.
+The candidate contract is compared against the contract at a trusted base ref. The
+base ref is trusted input: in CI it is the pull request base SHA supplied by GitHub,
+never a ref chosen by the candidate. A local user can point `--base` anywhere, so a
+local run is only as trustworthy as that choice.
 The following are treated as weakening (blocking unless validly approved):
 
 - changing `project_license`

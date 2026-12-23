@@ -534,3 +534,61 @@ fn scan_on_empty_project_reports_nothing_analyzed() {
         license_core::diagnostic::AnalysisStatus::AnalysisIncomplete
     );
 }
+
+#[test]
+fn corrupt_provenance_ledger_is_not_an_optional_input() {
+    let (_dir, root) = project_fixture();
+    std::fs::write(
+        root.join("broken-provenance.toml"),
+        "schema_version = \"1\"\nbroken = [\n",
+    )
+    .unwrap();
+    let mut req = request(root);
+    req.provenance_path = Some("broken-provenance.toml".into());
+    let outcome = run_provenance(req);
+    assert!(outcome
+        .report
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC041" && d.severity == Severity::Major));
+    assert_eq!(
+        outcome.report.status,
+        license_core::diagnostic::AnalysisStatus::AnalysisIncomplete
+    );
+}
+
+#[test]
+fn conflicting_head_override_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers=[]\n").unwrap();
+    std::fs::copy(
+        workspace_root().join("fixtures/project/strict.toml"),
+        root.join("license.contract.toml"),
+    )
+    .unwrap();
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", "."]);
+    git(
+        &root,
+        &[
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "user.name=Test",
+            "commit",
+            "-q",
+            "-m",
+            "base",
+        ],
+    );
+    let mut req = request(root);
+    req.head = Some("1111111111111111111111111111111111111111".into());
+    let outcome = run_scan(req);
+    assert!(outcome
+        .report
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC063" && d.severity == Severity::Major));
+}

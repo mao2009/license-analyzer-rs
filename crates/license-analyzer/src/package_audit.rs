@@ -109,6 +109,18 @@ fn is_binary_asset(path: &str) -> bool {
     )
 }
 
+/// Crate directory relative to the analysis root, normalized to `/`.
+fn crate_dir_relative(root: &std::path::Path, manifest: &std::path::Path) -> String {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let manifest = std::fs::canonicalize(manifest).unwrap_or_else(|_| manifest.to_path_buf());
+    manifest
+        .parent()
+        .and_then(|p| p.strip_prefix(&root).ok())
+        .unwrap_or(std::path::Path::new(""))
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
 fn matched_by_contract_exclude(contract: &Contract, path: &str) -> Option<String> {
     contract
         .scope
@@ -302,11 +314,18 @@ pub fn audit_packages(
                     .filter(|f| is_binary_asset(f))
                     .cloned()
                     .collect();
+                let crate_dir =
+                    crate_dir_relative(root.root(), std::path::Path::new(&package.manifest_path));
                 let excluded_from_analysis: Vec<String> = files
                     .iter()
                     .filter_map(|f| {
-                        matched_by_contract_exclude(contract, f)
-                            .map(|p| format!("{f} (excluded by {p})"))
+                        let full = if crate_dir.is_empty() {
+                            f.clone()
+                        } else {
+                            format!("{crate_dir}/{f}")
+                        };
+                        matched_by_contract_exclude(contract, &full)
+                            .map(|p| format!("{full} (excluded by {p})"))
                     })
                     .collect();
 
@@ -422,5 +441,58 @@ pub fn audit_packages(
         crate_name_availability: "NOT_CHECKED_OFFLINE".into(),
         diagnostics,
         notes,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn member(name: &str, deps: &[&str]) -> (String, String, BTreeSet<String>) {
+        (
+            name.to_string(),
+            "0.1.0".to_string(),
+            deps.iter().map(|d| d.to_string()).collect(),
+        )
+    }
+
+    #[test]
+    fn publish_order_is_dependency_first() {
+        let (order, _) = publish_order(&[
+            member("cli", &["mcp", "analyzer"]),
+            member("mcp", &["analyzer"]),
+            member("analyzer", &["contract", "core"]),
+            member("contract", &["core"]),
+            member("core", &[]),
+        ])
+        .unwrap();
+        assert_eq!(order, vec!["core", "contract", "analyzer", "mcp", "cli"]);
+    }
+
+    #[test]
+    fn publish_order_detects_cycles() {
+        let err = publish_order(&[member("a", &["b"]), member("b", &["a"])]).unwrap_err();
+        assert!(err.contains("cycle"));
+    }
+
+    #[test]
+    fn crate_dir_prefix_is_relative() {
+        let dir = tempfile::tempdir().unwrap();
+        let crate_dir = dir.path().join("crates/foo");
+        std::fs::create_dir_all(&crate_dir).unwrap();
+        let manifest = crate_dir.join("Cargo.toml");
+        std::fs::write(&manifest, "[package]\nname=\"foo\"\nversion=\"0.1.0\"\n").unwrap();
+        assert_eq!(crate_dir_relative(dir.path(), &manifest), "crates/foo");
+    }
+
+    #[test]
+    fn contract_exclusion_matches_root_relative_path() {
+        let mut contract = license_contract::default_contract();
+        contract.scope.exclude.push(license_contract::ScopeExclude {
+            pattern: "crates/foo/generated/**".into(),
+            reason: "generated".into(),
+        });
+        assert!(matched_by_contract_exclude(&contract, "crates/foo/generated/x.rs").is_some());
+        assert!(matched_by_contract_exclude(&contract, "generated/x.rs").is_none());
     }
 }

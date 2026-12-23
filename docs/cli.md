@@ -94,7 +94,11 @@ Runs the read-only MCP server over stdio. Nothing else is written to stdout.
 ## Output guarantees
 
 - With `--format json`, stdout contains exactly one JSON document (for analysis
-  commands: the report; for `init`: a small status object).
+  commands: the common report plus an optional command-specific `details` object;
+  for `init`: a small status object). The common report fields are validated
+  against `schemas/report.schema.json`; `details` is an optional additive property.
+- `details` carries the dependency graph, similarity report, provenance ledger or
+  package audit for the matching command.
 - Logs, warnings and failures go to stderr.
 - Diagnostics have stable ids (`LIC###`) documented in [diagnostics.md](diagnostics.md).
 - Reports include `analysis_scope` (included, excluded with reasons, skipped,

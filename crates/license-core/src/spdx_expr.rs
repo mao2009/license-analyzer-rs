@@ -43,9 +43,14 @@ pub struct LicenseTerm {
 
 impl LicenseTerm {
     pub fn display(&self) -> String {
+        let id = if self.or_later && !self.id.ends_with('+') && !self.id.ends_with("-or-later") {
+            format!("{}+", self.id)
+        } else {
+            self.id.clone()
+        };
         match &self.exception {
-            Some(ex) => format!("{} WITH {ex}", self.id),
-            None => self.id.clone(),
+            Some(ex) => format!("{id} WITH {ex}"),
+            None => id,
         }
     }
 }
@@ -289,6 +294,13 @@ mod tests {
         assert!(parse_lenient("MIT OR").is_err());
         assert!(parse_lenient("Foo/Bar").is_err());
         assert!(parse_lenient("MIT").unwrap().normalized.is_none());
+    }
+
+    #[test]
+    fn or_later_is_preserved_in_display() {
+        let e = ParsedExpression::parse("GPL-2.0-or-later").unwrap();
+        let term = &e.terms()[0];
+        assert!(term.display().contains("-or-later"));
     }
 
     #[test]

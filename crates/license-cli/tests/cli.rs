@@ -234,3 +234,119 @@ fn mcp_read_only_tools_only() {
         "traversal must be rejected"
     );
 }
+
+fn assert_report_schema(value: &serde_json::Value) {
+    let path = format!(
+        "{}/../../schemas/report.schema.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let schema: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let compiled = jsonschema::JSONSchema::compile(&schema).unwrap();
+    let validation = compiled.validate(value);
+    if let Err(errors) = validation {
+        let messages: Vec<String> = errors.map(|e| e.to_string()).collect();
+        panic!(
+            "CLI JSON does not match the report schema: {}",
+            messages.join("; ")
+        );
+    }
+}
+
+#[test]
+fn every_analysis_command_emits_schema_valid_json() {
+    let project = fixture_project();
+    let p = project.to_str().unwrap();
+    let commands: &[&[&str]] = &[
+        &[
+            "--path",
+            p,
+            "--contract",
+            "strict.toml",
+            "--format",
+            "json",
+            "scan",
+        ],
+        &[
+            "--path",
+            p,
+            "--contract",
+            "strict.toml",
+            "--format",
+            "json",
+            "check",
+        ],
+        &[
+            "--path",
+            p,
+            "--contract",
+            "strict.toml",
+            "--format",
+            "json",
+            "dependencies",
+        ],
+        &[
+            "--path",
+            p,
+            "--contract",
+            "strict.toml",
+            "--format",
+            "json",
+            "provenance",
+        ],
+        &[
+            "--path",
+            p,
+            "--contract",
+            "strict.toml",
+            "--format",
+            "json",
+            "package-audit",
+        ],
+        &[
+            "--path",
+            p,
+            "--contract",
+            "strict.toml",
+            "--format",
+            "json",
+            "validate-contract",
+        ],
+    ];
+    for args in commands {
+        let out = run(args);
+        let value: serde_json::Value = serde_json::from_str(&stdout(&out))
+            .unwrap_or_else(|e| panic!("{args:?} did not emit JSON: {e}"));
+        assert_report_schema(&value);
+    }
+}
+
+#[test]
+fn package_audit_reports_order_and_license_inclusion() {
+    let project = fixture_project();
+    let out = run(&[
+        "--path",
+        project.to_str().unwrap(),
+        "--contract",
+        "strict.toml",
+        "--format",
+        "json",
+        "package-audit",
+    ]);
+    let value: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    let details = value["details"].as_object().expect("package details");
+    // The fixture has path dependencies without version requirements, so the
+    // audit must block rather than report readiness.
+    assert_eq!(details["status"], "BLOCKED");
+    let order = details["publish_order"].as_array().unwrap();
+    assert!(order.iter().any(|v| v == "fixture-project"));
+    assert!(!details["path_dependencies_without_version"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(value["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["id"] == "LIC080"));
+}

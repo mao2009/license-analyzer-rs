@@ -30,7 +30,7 @@ Status labels used below:
 | Contract validation, policy digest, trusted-base weakening detection, external HEAD-bound approvals | Implemented and tested (candidate-declared approvals never clear a blocker) |
 | CLI (human + JSON, stable diagnostic IDs, exit codes) | Implemented and tested |
 | MCP server (stdio, read-only, 10 tools) | Implemented and tested end-to-end |
-| Distribution audit | Implemented: `package-audit` reads real `cargo package --list` output, checks license/NOTICE inclusion, excluded-but-shipped files, binary assets, publish order and internal dependency versions |
+| Distribution audit | Implemented, partially verified: `package-audit` reads real `cargo package --list` output, checks license/NOTICE inclusion, excluded-but-shipped files, binary assets, publish order and internal dependency versions |
 | SARIF output | Not supported in v0.1.0 |
 | Baseline files | Not supported in v0.1.0 (contract diff + approvals are used instead) |
 | Binary/ROM reverse engineering | Not supported |

@@ -57,7 +57,7 @@ findings are normal results with diagnostics.
 
 ## Security properties
 
-- No shell execution; only `cargo metadata` and read-only `git show`/`rev-parse` run.
+- No shell execution. Read-only commands only: `cargo metadata`, `cargo --version`, `git rev-parse HEAD`, `git status --porcelain`, `git remote get-url origin`, and `git show` for the trusted base. `cargo package` is not reachable from MCP.
 - Offline by default (`cargo metadata --offline --locked`).
 - Paths are restricted to the trusted root; absolute paths and `..` are rejected.
 - Symlinks resolving outside the root are rejected.

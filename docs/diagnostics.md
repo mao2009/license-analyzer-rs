@@ -42,6 +42,7 @@ disposition, so it cannot turn a merge blocker into a pass.
 | LIC063 | Stale evidence | Evidence was produced for another HEAD or an earlier tool/contract version. |
 | LIC064 | Contract change information | A non-blocking contract change was recorded. |
 | LIC070 | Scope or coverage problem | The analyzed scope is empty, too small, excluded, or a required analysis did not run. |
+| LIC080 | Distribution package problem | A license or NOTICE file is missing from the distribution, a shipped file is excluded from analysis, or an internal dependency cannot be published. |
 | LIC081 | Binary asset | A binary/generated asset needs provenance and license review. |
 
 ## Report status

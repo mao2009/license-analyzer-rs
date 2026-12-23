@@ -32,6 +32,21 @@ Format follows Keep a Changelog; versions use Semantic Versioning.
 - Documentation: quick start, CLI, MCP, contract, diagnostics, provenance, threat
   model, architecture, supported licenses, limitations.
 
+### Corrected in the second review round (R-01..R-07)
+
+- Approval authenticity: candidate-declared approvals are untrusted; external
+  evidence is required, bound to full HEAD/repository/digest, and wildcard approvals
+  cannot clear CRITICAL changes.
+- CI runs trusted-base verification before any candidate-built binary.
+- `check-contract-change` without `--base` is a configuration error.
+- Compatibility findings are no longer dropped for `PROVENANCE_UNKNOWN` /
+  `CONDITIONALLY_COMPATIBLE`; LGPL distribution modes and public-domain references
+  are corrected.
+- Corrupt provenance ledgers are analysis failures even when provenance is optional.
+- Claimed `--head` that disagrees with the checkout is rejected.
+- LIC080 is documented again; CLI JSON `details` is part of the schema; package-audit
+  has tests and matches crate-relative paths correctly.
+
 ### Corrected in the v0.1.0 review round
 
 - Structural SPDX expression evaluation: one postfix evaluator selects the OR
