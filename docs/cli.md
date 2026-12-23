@@ -105,9 +105,11 @@ Runs the read-only MCP server over stdio. Nothing else is written to stdout.
   unsupported), `analysis` (command kind, repository, source HEAD and prefix,
   configuration digest, tool build and a deterministic session digest) and
   `evidence` (HEAD, worktree state, contract digest, input digest, tool versions,
-  execution failures). Every diagnostic carries a stable content `fingerprint`
-  (`sha256:...`); a baseline or approval bound to it is invalidated when the
-  finding changes.
+  execution failures). Every diagnostic carries a logical `identity` and a
+  content `fingerprint` (`sha256:...`, encoding version 2: length-prefixed,
+  domain-separated, platform independent); a baseline or approval bound to the
+  fingerprint is invalidated when the finding changes. `analysis.fingerprint_version`
+  records the encoding version.
 - `license-analyzer --version` prints the version together with the git commit,
   dirty flag and build profile embedded at build time. A source tree without its
   own git repository reports `unknown` rather than borrowing an enclosing

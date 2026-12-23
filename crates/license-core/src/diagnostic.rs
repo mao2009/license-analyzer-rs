@@ -115,6 +115,90 @@ impl Location {
     }
 }
 
+/// Version of the diagnostic identity/fingerprint encoding. A baseline or
+/// approval written for another version is never matched.
+pub const FINGERPRINT_VERSION: u32 = 2;
+
+const IDENTITY_DOMAIN: &[u8] = b"license-analyzer:finding-identity:v1\0";
+const FINGERPRINT_DOMAIN: &[u8] = b"license-analyzer:diagnostic-fingerprint:v2\0";
+
+/// Deterministic, platform-independent encoder.
+///
+/// Every value is length-prefixed with a fixed-width little-endian length, so
+/// no byte sequence inside a value can be mistaken for a field boundary.
+/// `None` and `Some("")` have different tags. Array counts are encoded before
+/// their elements, so `["ab", "c"]` and `["a", "bc"]` differ.
+struct CanonicalEncoder {
+    bytes: Vec<u8>,
+}
+
+impl CanonicalEncoder {
+    fn new(domain: &[u8]) -> Self {
+        Self {
+            bytes: domain.to_vec(),
+        }
+    }
+
+    fn u8(&mut self, value: u8) {
+        self.bytes.push(value);
+    }
+
+    fn u32(&mut self, value: u32) {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn raw(&mut self, value: &[u8]) {
+        self.u32(value.len() as u32);
+        self.bytes.extend_from_slice(value);
+    }
+
+    fn text(&mut self, value: &str) {
+        self.raw(value.as_bytes());
+    }
+
+    fn field(&mut self, name: &str) {
+        self.text(name);
+    }
+
+    fn optional_text(&mut self, value: Option<&str>) {
+        match value {
+            None => self.u8(0),
+            Some(value) => {
+                self.u8(1);
+                self.text(value);
+            }
+        }
+    }
+
+    fn optional_u32(&mut self, value: Option<u32>) {
+        match value {
+            None => self.u8(0),
+            Some(value) => {
+                self.u8(1);
+                self.u32(value);
+            }
+        }
+    }
+
+    /// Encode a string array. `normalize` is used only for arrays that are
+    /// semantically unordered (a set); ordered prose keeps its order.
+    fn texts(&mut self, values: &[String], normalize: bool) {
+        let mut items: Vec<&str> = values.iter().map(String::as_str).collect();
+        if normalize {
+            items.sort_unstable();
+        }
+        self.u32(items.len() as u32);
+        for item in items {
+            self.text(item);
+        }
+    }
+
+    fn finish(self) -> String {
+        let digest = Sha256::digest(&self.bytes);
+        format!("sha256:{digest:x}")
+    }
+}
+
 /// One diagnostic. `id` is stable and documented in `docs/diagnostics.md`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diagnostic {
@@ -143,6 +227,10 @@ pub struct Diagnostic {
     /// Evidence identifiers or short evidence statements.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<String>,
+    /// Logical detection identity (`sha256:<hex>`): rule, file/subject and
+    /// detected value, without line numbers or message wording.
+    #[serde(default)]
+    pub identity: String,
     /// Stable content fingerprint (`sha256:<hex>`). It is computed from the
     /// finding's identity and content, never from its position in a report, so
     /// an approval bound to it is invalidated when the finding changes.
@@ -171,6 +259,7 @@ impl Diagnostic {
             suggestions: Vec::new(),
             references: Vec::new(),
             evidence: Vec::new(),
+            identity: String::new(),
             fingerprint: String::new(),
         }
     }
@@ -178,7 +267,59 @@ impl Diagnostic {
     /// Canonical, order-independent content of the finding. Fields that are
     /// prose-only commentary (title/rationale/suggestions) are excluded except
     /// where they carry the finding's identity.
-    fn fingerprint_input(&self) -> String {
+    /// Logical identity of the detection target: the diagnostic rule, the
+    /// file (or package subject) and what was detected. It deliberately
+    /// excludes line numbers and message wording so that a moved or reworded
+    /// finding keeps its identity.
+    pub fn finding_identity(&self) -> String {
+        let mut encoder = CanonicalEncoder::new(IDENTITY_DOMAIN);
+        encoder.field("id");
+        encoder.text(&self.id);
+        encoder.field("path");
+        encoder.optional_text(self.location.path.as_deref());
+        encoder.field("detected");
+        encoder.text(&self.detected);
+        encoder.finish()
+    }
+
+    /// Recompute the content fingerprint (version
+    /// [`FINGERPRINT_VERSION`]). It is a length-prefixed, domain-separated
+    /// encoding: separators inside field values cannot shift a boundary.
+    pub fn compute_fingerprint(&self) -> String {
+        let mut encoder = CanonicalEncoder::new(FINGERPRINT_DOMAIN);
+        encoder.u32(FINGERPRINT_VERSION);
+        encoder.field("identity");
+        encoder.text(&self.finding_identity());
+        encoder.field("severity");
+        encoder.text(self.severity.as_str());
+        encoder.field("disposition");
+        encoder.text(self.disposition_tag());
+        encoder.field("line");
+        encoder.optional_u32(self.location.line);
+        encoder.field("end_line");
+        encoder.optional_u32(self.location.end_line);
+        encoder.field("region");
+        encoder.optional_text(self.location.region.as_deref());
+        encoder.field("message");
+        encoder.text(&self.message);
+        encoder.field("conditions");
+        encoder.texts(&self.conditions, false);
+        encoder.field("unverified");
+        encoder.texts(&self.unverified, false);
+        encoder.field("references");
+        encoder.texts(&self.references, true);
+        encoder.field("evidence");
+        encoder.texts(&self.evidence, true);
+        encoder.field("suggestions");
+        encoder.texts(&self.suggestions, false);
+        encoder.finish()
+    }
+
+    /// The pre-v2 separator-based fingerprint. It is kept only so that
+    /// compatibility can be investigated; it must never be used to match an
+    /// approval (its field boundaries are ambiguous).
+    #[doc(hidden)]
+    pub fn legacy_fingerprint_v1(&self) -> String {
         let mut out = String::new();
         let mut field = |name: &str, value: &str| {
             out.push_str(name);
@@ -219,17 +360,15 @@ impl Diagnostic {
                 field(name, value);
             }
         }
-        out
-    }
-
-    /// Recompute the content fingerprint.
-    pub fn compute_fingerprint(&self) -> String {
-        let digest = Sha256::digest(self.fingerprint_input().as_bytes());
+        let digest = Sha256::digest(out.as_bytes());
         format!("sha256:{digest:x}")
     }
 
-    /// Fill in the fingerprint if it is not set yet.
+    /// Fill in the identity and fingerprint if they are not set yet.
     pub fn finalize(&mut self) {
+        if self.identity.is_empty() {
+            self.identity = self.finding_identity();
+        }
         if self.fingerprint.is_empty() {
             self.fingerprint = self.compute_fingerprint();
         }
@@ -461,6 +600,9 @@ pub struct AnalysisIdentity {
     pub config_digest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_digest: Option<String>,
+    /// Identifies the encoding of `Diagnostic::fingerprint` and of the
+    /// identity fields in a baseline.
+    pub fingerprint_version: u32,
     /// Build identity of the analyzing binary (version, commit, dirty, profile).
     pub tool_build: String,
     /// Deterministic digest of the fields above. Two reports from different
@@ -493,6 +635,7 @@ impl AnalysisIdentity {
             config_digest.clone(),
             input_digest.clone(),
             Some(tool_build.clone()),
+            Some(FINGERPRINT_VERSION.to_string()),
         ] {
             hasher.update(value.unwrap_or_default().as_bytes());
             hasher.update([0x1e]);
@@ -505,6 +648,7 @@ impl AnalysisIdentity {
             source_prefix,
             config_digest,
             input_digest,
+            fingerprint_version: FINGERPRINT_VERSION,
             tool_build,
             session,
         }
@@ -624,6 +768,130 @@ mod tests {
         let mut moved = base.clone();
         moved.location = Location::file("other");
         assert_ne!(base.compute_fingerprint(), moved.compute_fingerprint());
+    }
+
+    #[test]
+    fn fingerprint_encoding_is_unambiguous() {
+        let base = diag("LIC024", Severity::Major).detected("pkg@1.0.0");
+
+        // Separator characters inside a value must not shift an array boundary.
+        let merged = {
+            let mut d = base.clone();
+            d.evidence = vec!["a".into(), "b".into()];
+            d
+        };
+        let mut sneaky = base.clone();
+        sneaky.evidence = vec![format!("a{}evidence{}b", '\u{1e}', '\u{1f}')];
+        assert_eq!(
+            merged.legacy_fingerprint_v1(),
+            sneaky.legacy_fingerprint_v1(),
+            "the legacy format is ambiguous by construction"
+        );
+        assert_ne!(merged.compute_fingerprint(), sneaky.compute_fingerprint());
+
+        // NUL, newline, empty and Unicode values are all length-prefixed.
+        let mut nul = base.clone();
+        nul.message = "a\0b".into();
+        let mut nul_split = base.clone();
+        nul_split.message = "a".into();
+        nul_split.evidence = vec!["\0b".into()];
+        assert_ne!(nul.compute_fingerprint(), nul_split.compute_fingerprint());
+
+        let mut newline = base.clone();
+        newline.message = "a\nb".into();
+        let mut newline_split = base.clone();
+        newline_split.message = "a".into();
+        newline_split.detected = "\nb".into();
+        assert_ne!(
+            newline.compute_fingerprint(),
+            newline_split.compute_fingerprint()
+        );
+
+        let mut empty = base.clone();
+        empty.message = String::new();
+        let mut absent = base.clone();
+        absent.detected = String::new();
+        assert_ne!(empty.compute_fingerprint(), absent.compute_fingerprint());
+
+        let mut unicode = base.clone();
+        unicode.message = "日本語".into();
+        let mut unicode_split = base.clone();
+        unicode_split.message = "日本".into();
+        unicode_split.detected = "語".into();
+        assert_ne!(
+            unicode.compute_fingerprint(),
+            unicode_split.compute_fingerprint()
+        );
+
+        // Array element boundaries.
+        let mut ab_c = base.clone();
+        ab_c.evidence = vec!["ab".into(), "c".into()];
+        let mut a_bc = base.clone();
+        a_bc.evidence = vec!["a".into(), "bc".into()];
+        assert_ne!(ab_c.compute_fingerprint(), a_bc.compute_fingerprint());
+
+        // Moving the same string between fields is a different finding.
+        let mut in_message = base.clone();
+        in_message.message = "x".into();
+        let mut in_detected = base.clone();
+        in_detected.detected = "x".into();
+        assert_ne!(
+            in_message.compute_fingerprint(),
+            in_detected.compute_fingerprint()
+        );
+
+        // None and the empty string are distinct for optional fields.
+        let mut no_path = base.clone();
+        no_path.location = Location::default();
+        let mut empty_path = base.clone();
+        empty_path.location = Location::file("");
+        assert_ne!(
+            no_path.compute_fingerprint(),
+            empty_path.compute_fingerprint()
+        );
+    }
+
+    #[test]
+    fn identity_is_stable_across_relocation_and_reordering() {
+        let base = diag("LIC010", Severity::Major)
+            .at(Location::at("LICENSE", 3))
+            .detected("MIT")
+            .evidence("second")
+            .evidence("first");
+        let mut moved = base.clone();
+        moved.location = Location::at("LICENSE", 99);
+        assert_eq!(base.finding_identity(), moved.finding_identity());
+        assert_ne!(base.compute_fingerprint(), moved.compute_fingerprint());
+
+        let mut reordered = base.clone();
+        reordered.evidence = vec!["first".into(), "second".into()];
+        assert_eq!(base.compute_fingerprint(), reordered.compute_fingerprint());
+
+        // Prose arrays keep their order.
+        let mut prose = base.clone();
+        prose.conditions = vec!["a".into(), "b".into()];
+        let mut prose_reordered = base.clone();
+        prose_reordered.conditions = vec!["b".into(), "a".into()];
+        assert_ne!(
+            prose.compute_fingerprint(),
+            prose_reordered.compute_fingerprint()
+        );
+
+        let mut other_file = base.clone();
+        other_file.location = Location::at("NOTICE", 3);
+        assert_ne!(base.finding_identity(), other_file.finding_identity());
+    }
+
+    #[test]
+    fn fingerprint_is_deterministic() {
+        let mut d = diag("LIC032", Severity::Critical)
+            .detected("GPL-3.0-only")
+            .evidence("a")
+            .evidence("b");
+        d.message = "not covered".into();
+        assert_eq!(d.compute_fingerprint(), d.clone().compute_fingerprint());
+        assert!(d.compute_fingerprint().starts_with("sha256:"));
+        assert_ne!(d.compute_fingerprint(), d.legacy_fingerprint_v1());
     }
 
     #[test]

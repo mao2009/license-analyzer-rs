@@ -374,6 +374,7 @@
         "location",
         "detected",
         "rationale",
+        "identity",
         "fingerprint"
       ],
       "properties": {
@@ -445,6 +446,11 @@
         "fingerprint": {
           "type": "string",
           "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "identity": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "description": "Logical finding identity (rule, subject, detected value)."
         }
       }
     },
@@ -453,6 +459,7 @@
       "additionalProperties": false,
       "required": [
         "kind",
+        "fingerprint_version",
         "tool_build",
         "session"
       ],
@@ -492,6 +499,11 @@
         "session": {
           "type": "string",
           "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "fingerprint_version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Version of the diagnostic identity/fingerprint encoding."
         }
       }
     }
