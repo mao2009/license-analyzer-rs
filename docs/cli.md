@@ -111,7 +111,8 @@ Runs the read-only MCP server over stdio. Nothing else is written to stdout.
 - `license-analyzer --version` prints the version together with the git commit,
   dirty flag and build profile embedded at build time. A source tree without its
   own git repository reports `unknown` rather than borrowing an enclosing
-  repository's HEAD.
+  repository's HEAD. The dirty flag is sampled at build time: an untracked
+  file added after the last build script run may not invalidate the build.
 
 ## Exit codes
 

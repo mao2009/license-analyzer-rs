@@ -223,7 +223,8 @@ fn collect_json(value: &serde_json::Value, out: &mut Vec<String>) {
                         serde_json::Value::String(s) => push_expression(s, out),
                         serde_json::Value::Object(map) => {
                             let mut found = false;
-                            for id_key in ["id", "name", "expression", "licenseid"] {
+                            for id_key in ["id", "name", "expression", "licenseid", "type", "text"]
+                            {
                                 if let Some(serde_json::Value::String(s)) = map.get(id_key) {
                                     push_expression(s, out);
                                     found = true;
@@ -268,7 +269,8 @@ fn collect_toml(value: &toml::Value, out: &mut Vec<String>) {
                         toml::Value::String(s) => push_expression(s, out),
                         toml::Value::Table(table) => {
                             let mut found = false;
-                            for id_key in ["id", "name", "expression", "licenseid"] {
+                            for id_key in ["id", "name", "expression", "licenseid", "type", "text"]
+                            {
                                 if let Some(toml::Value::String(s)) = table.get(id_key) {
                                     push_expression(s, out);
                                     found = true;

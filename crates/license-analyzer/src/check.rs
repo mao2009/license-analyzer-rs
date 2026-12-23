@@ -210,6 +210,18 @@ impl OutcomeBuilder {
         }
         // Keep summary consistent with diagnostics after status handling.
         report.summary = Summary::from_diagnostics(&report.diagnostics);
+        // Detail payloads are serialized separately from the report; their
+        // diagnostics must carry the same stable fingerprints.
+        if let Some(dependencies) = &mut self.dependencies {
+            for diagnostic in &mut dependencies.diagnostics {
+                diagnostic.finalize();
+            }
+        }
+        if let Some(audit) = &mut self.package_audit {
+            for diagnostic in &mut audit.diagnostics {
+                diagnostic.finalize();
+            }
+        }
         AnalysisOutcome {
             report,
             contract: self.ctx.contract,

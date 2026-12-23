@@ -120,6 +120,31 @@ fn kind_name(kind: LicenseFileKind) -> &'static str {
     }
 }
 
+/// Join a manifest-relative reference to the manifest directory, resolving
+/// `.` and `..` lexically. A reference that escapes the analysis root is
+/// discarded (it cannot name a file inside the scanned tree).
+fn join_manifest_relative(base: &str, value: &str) -> Option<String> {
+    let mut parts: Vec<&str> = base
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    let normalized = value.replace('\\', "/");
+    for part in normalized.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
 /// `license-file` paths explicitly declared by Cargo manifests in the tree.
 ///
 /// The path is resolved relative to the manifest that declares it. Workspace
@@ -150,12 +175,9 @@ fn collect_declared_license_files(
             .unwrap_or_default();
         let mut record = |value: Option<&toml::Value>| {
             if let Some(value) = value.and_then(|v| v.as_str()) {
-                let joined = if base.is_empty() {
-                    value.to_string()
-                } else {
-                    format!("{base}/{value}")
-                };
-                declared.insert(normalize_rel_path(&joined));
+                if let Some(joined) = join_manifest_relative(&base, value) {
+                    declared.insert(joined);
+                }
             }
         };
         record(manifest.get("package").and_then(|p| p.get("license-file")));
