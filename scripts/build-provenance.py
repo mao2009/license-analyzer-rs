@@ -15,6 +15,7 @@ manifest lists what is covered by the digests and what is not (environment
 variables, target-dir state, the linker, network state).
 """
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -273,6 +274,97 @@ def require_field(doc, path):
     return value
 
 
+def manifest_field_problems(manifest, stamp, tree, artifact_sha, artifact_bytes):
+    """Descriptive fields that must agree with the measured artifact.
+
+    Hashing alone cannot prove who produced an artifact; these checks only make
+    the manifest internally consistent with the binary and checkout.
+    """
+
+    def field(path):
+        value = manifest
+        for part in path.split("."):
+            if not isinstance(value, dict) or part not in value:
+                return None
+            value = value[part]
+        return value
+
+    match = STAMP.search(stamp)
+    if not match:
+        return ["the artifact build stamp is unreadable"]
+    parsed = match.groupdict()
+    problems = []
+    if parsed["profile"] != field("build.profile"):
+        problems.append(
+            f"build.profile {field('build.profile')!r} does not match the stamp "
+            f"profile {parsed['profile']!r}"
+        )
+    if field("artifact.sha256") != artifact_sha:
+        problems.append("artifact.sha256 does not match the artifact")
+    if field("artifact.bytes") != artifact_bytes:
+        problems.append("artifact.bytes does not match the artifact size")
+    if field("git.tree") != tree:
+        problems.append("git.tree does not match HEAD^{tree}")
+    if field("coverage.reproducible_build_claim") is not False:
+        problems.append("the manifest must not claim a reproducible build")
+    command = field("build.command")
+    if not isinstance(command, list) or command[:2] != ["cargo", "build"]:
+        problems.append("build.command is not a cargo build command")
+    if not isinstance(field("build.features"), str):
+        problems.append("build.features is missing")
+    if not isinstance(field("build.offline"), bool):
+        problems.append("build.offline is missing")
+    return problems
+
+
+def self_test():
+    manifest = {
+        "build": {
+            "profile": "release",
+            "features": "default",
+            "offline": True,
+            "command": ["cargo", "build", "--locked"],
+        },
+        "artifact": {"bytes": 10, "sha256": "sha256:abc"},
+        "git": {"tree": "tree"},
+        "coverage": {"reproducible_build_claim": False},
+    }
+    stamp = (
+        "license-analyzer 0.1.0 (commit "
+        + "a" * 40
+        + ", dirty false, profile release)"
+    )
+    if manifest_field_problems(manifest, stamp, "tree", "sha256:abc", 10):
+        fail("the valid fixture was rejected")
+
+    def mutate(path, value):
+        changed = copy.deepcopy(manifest)
+        node = changed
+        parts = path.split(".")
+        for part in parts[:-1]:
+            node = node[part]
+        node[parts[-1]] = value
+        return changed
+
+    mutations = [
+        ("build.profile", "debug"),
+        ("artifact.bytes", 11),
+        ("artifact.sha256", "sha256:def"),
+        ("git.tree", "other"),
+        ("coverage.reproducible_build_claim", True),
+        ("build.command", ["echo"]),
+        ("build.features", None),
+        ("build.offline", None),
+    ]
+    for path, value in mutations:
+        if not manifest_field_problems(
+            mutate(path, value), stamp, "tree", "sha256:abc", 10
+        ):
+            fail(f"self-test: {path} mutation was accepted")
+    print("build-provenance: self-test passed")
+    return 0
+
+
 def verify(args):
     path = Path(args.manifest)
     if not path.exists():
@@ -324,6 +416,15 @@ def verify(args):
     parsed = parse_stamp(stamp)
     if parsed["commit"].lower() != commit.lower() or parsed["dirty"] != "false":
         fail(f"artifact stamp does not describe the manifest commit: {stamp}")
+    problems = manifest_field_problems(
+        manifest,
+        stamp,
+        git("rev-parse", "HEAD^{tree}"),
+        sha256_file(artifact),
+        artifact.stat().st_size,
+    )
+    if problems:
+        fail("; ".join(problems))
     print(
         "build-provenance: verified "
         f"{artifact} at {commit} ({require_field(manifest, 'build.profile')}, "
@@ -334,7 +435,8 @@ def verify(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command")
+    sub.add_parser("self-test")
     build_parser = sub.add_parser("build")
     build_parser.add_argument("--profile", choices=["debug", "release"], default="release")
     build_parser.add_argument("--features")
@@ -344,7 +446,14 @@ def main():
     verify_parser.add_argument("manifest")
     verify_parser.add_argument("--binary")
     args = parser.parse_args()
-    return build(args) if args.command == "build" else verify(args)
+    if args.command == "self-test":
+        return self_test()
+    if args.command == "build":
+        return build(args)
+    if args.command == "verify":
+        return verify(args)
+    parser.error("a command is required")
+
 
 
 if __name__ == "__main__":
