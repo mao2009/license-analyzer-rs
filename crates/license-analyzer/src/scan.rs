@@ -1,8 +1,9 @@
 use license_contract::Contract;
 use license_core::detect::{
     cargo_license_declarations, classify_license_text, copyright_lines, find_spdx_headers,
-    find_spdx_headers_in_source, is_source_extension, license_file_kind, CargoLicenseDeclaration,
-    Confidence, CustomTerm, LicenseFileKind, TextMatch,
+    find_spdx_headers_in_source, is_source_extension, is_structured_carrier, license_file_kind,
+    structured_license_expressions, CargoLicenseDeclaration, Confidence, CustomTerm,
+    LicenseFileKind, TextMatch,
 };
 use license_core::diagnostic::{
     Diagnostic, Disposition, Location, Scope, ScopeExclusion, ScopeLimits, Severity,
@@ -117,6 +118,55 @@ fn kind_name(kind: LicenseFileKind) -> &'static str {
         LicenseFileKind::Unlicense => "UNLICENSE",
         LicenseFileKind::Copyright => "COPYRIGHT",
     }
+}
+
+/// `license-file` paths explicitly declared by Cargo manifests in the tree.
+///
+/// The path is resolved relative to the manifest that declares it. Workspace
+/// inheritance is not expanded here: the root manifest's own declaration is
+/// collected at the root, which is where the inherited file lives.
+fn collect_declared_license_files(
+    files: &[license_core::fsutil::WalkedFile],
+    max_file_bytes: u64,
+) -> BTreeSet<String> {
+    let mut declared = BTreeSet::new();
+    for file in files {
+        if Path::new(&file.relative)
+            .file_name()
+            .and_then(|n| n.to_str())
+            != Some("Cargo.toml")
+        {
+            continue;
+        }
+        let Ok(text) = read_text(&file.absolute, max_file_bytes) else {
+            continue;
+        };
+        let Ok(manifest) = text.content.parse::<toml::Value>() else {
+            continue;
+        };
+        let base = Path::new(&file.relative)
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let mut record = |value: Option<&toml::Value>| {
+            if let Some(value) = value.and_then(|v| v.as_str()) {
+                let joined = if base.is_empty() {
+                    value.to_string()
+                } else {
+                    format!("{base}/{value}")
+                };
+                declared.insert(normalize_rel_path(&joined));
+            }
+        };
+        record(manifest.get("package").and_then(|p| p.get("license-file")));
+        record(
+            manifest
+                .get("workspace")
+                .and_then(|w| w.get("package"))
+                .and_then(|p| p.get("license-file")),
+        );
+    }
+    declared
 }
 
 fn is_binary_asset(rel: &str) -> bool {
@@ -273,6 +323,12 @@ pub fn scan_project(root: &SafeRoot, contract: &Contract, options: &ScanOptions)
         });
     }
 
+    // An explicit `license-file` declaration is authoritative even when the
+    // file name is not a conventional license name. It is collected before the
+    // main loop so the carrier classification of each file is deterministic.
+    let declared_license_files =
+        collect_declared_license_files(&walked.files, options.max_file_bytes);
+
     for file in &walked.files {
         if !include_match(&file.relative, &contract.scope.include) {
             continue;
@@ -289,7 +345,12 @@ pub fn scan_project(root: &SafeRoot, contract: &Contract, options: &ScanOptions)
             continue;
         }
 
-        if let Some(kind) = license_file_kind(&name) {
+        let carrier = license_file_kind(&name).or_else(|| {
+            declared_license_files
+                .contains(rel)
+                .then_some(LicenseFileKind::License)
+        });
+        if let Some(kind) = carrier {
             match read_text(path, options.max_file_bytes) {
                 Ok(text) => {
                     analyzed_files += 1;
@@ -317,11 +378,28 @@ pub fn scan_project(root: &SafeRoot, contract: &Contract, options: &ScanOptions)
                     let analysis = classify_license_text(&text.content);
                     let headers = find_spdx_headers(&text.content);
                     let copyright = copyright_lines(&text.content);
+                    // Structured metadata (JSON/YAML/TOML/XML) carries license
+                    // identifiers as data, not as license prose. Parse them so
+                    // that a valid SPDX/license field is not reported as an
+                    // unknown license text.
+                    let structured = is_structured_carrier(&name);
+                    let structured_expressions = if structured {
+                        structured_license_expressions(&text.content, &name)
+                    } else {
+                        Vec::new()
+                    };
+                    let mut header_expressions: Vec<String> = headers
+                        .iter()
+                        .map(|h| h.expression.clone())
+                        .chain(structured_expressions.iter().cloned())
+                        .collect();
+                    header_expressions.sort();
+                    header_expressions.dedup();
                     let evidence = LicenseFileEvidence {
                         path: rel.clone(),
                         kind: kind_name(kind).to_string(),
                         detected: analysis.matches.clone(),
-                        header_expressions: headers.iter().map(|h| h.expression.clone()).collect(),
+                        header_expressions,
                         custom_terms: analysis.custom_terms.clone(),
                         modified_standard_text: analysis.modified_standard_text,
                         copyright: copyright.into_iter().map(|(_, l)| l).collect(),
@@ -352,7 +430,10 @@ pub fn scan_project(root: &SafeRoot, contract: &Contract, options: &ScanOptions)
                             | LicenseFileKind::Copying
                             | LicenseFileKind::Unlicense
                     );
+                    let has_identification =
+                        !analysis.matches.is_empty() || !structured_expressions.is_empty();
                     if requires_identification
+                        && structured_expressions.is_empty()
                         && !analysis.matches.is_empty()
                         && analysis
                             .matches
@@ -379,14 +460,20 @@ pub fn scan_project(root: &SafeRoot, contract: &Contract, options: &ScanOptions)
                             .unverified("actual license terms")
                             .suggestion("review the text manually and record the result as a LicenseRef if needed"),
                         );
-                    } else if requires_identification && analysis.matches.is_empty() {
+                    } else if requires_identification && !has_identification {
                         result.unknown_license_files.push(rel.clone());
                         result.diagnostics.push(
                             Diagnostic::new(
                                 "LIC010",
                                 Severity::Major,
                                 "Unknown license text",
-                                format!("{rel} did not match any known SPDX license signature"),
+                                if structured {
+                                    format!(
+                                        "{rel} is a structured license document but declares no recognizable license"
+                                    )
+                                } else {
+                                    format!("{rel} did not match any known SPDX license signature")
+                                },
                             )
                             .at(Location::file(rel))
                             .disposition(Disposition::MergeBlocker)
@@ -398,7 +485,10 @@ pub fn scan_project(root: &SafeRoot, contract: &Contract, options: &ScanOptions)
                             .suggestion("add the text to a LicenseRef and obtain owner/legal review"),
                         );
                     }
-                    for term in &analysis.custom_terms {
+                    // Custom-term and modified-text heuristics only apply to
+                    // license prose. On structured metadata they would flag
+                    // ordinary field names and URLs.
+                    for term in analysis.custom_terms.iter().filter(|_| !structured) {
                         let high_risk = matches!(
                             term.category.as_str(),
                             "COMMERCIAL_USE" | "REDISTRIBUTION" | "AI_USE" | "FIELD_OF_USE"
@@ -433,7 +523,7 @@ pub fn scan_project(root: &SafeRoot, contract: &Contract, options: &ScanOptions)
                             .suggestion("obtain owner/legal review before distribution"),
                         );
                     }
-                    if analysis.modified_standard_text {
+                    if analysis.modified_standard_text && !structured {
                         result.diagnostics.push(
                             Diagnostic::new(
                                 "LIC013",

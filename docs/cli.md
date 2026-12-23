@@ -102,8 +102,16 @@ Runs the read-only MCP server over stdio. Nothing else is written to stdout.
 - Logs, warnings and failures go to stderr.
 - Diagnostics have stable ids (`LIC###`) documented in [diagnostics.md](diagnostics.md).
 - Reports include `analysis_scope` (included, excluded with reasons, skipped,
-  unsupported) and `evidence` (HEAD, worktree state, contract digest, input digest,
-  tool versions, execution failures).
+  unsupported), `analysis` (command kind, repository, source HEAD and prefix,
+  configuration digest, tool build and a deterministic session digest) and
+  `evidence` (HEAD, worktree state, contract digest, input digest, tool versions,
+  execution failures). Every diagnostic carries a stable content `fingerprint`
+  (`sha256:...`); a baseline or approval bound to it is invalidated when the
+  finding changes.
+- `license-analyzer --version` prints the version together with the git commit,
+  dirty flag and build profile embedded at build time. A source tree without its
+  own git repository reports `unknown` rather than borrowing an enclosing
+  repository's HEAD.
 
 ## Exit codes
 

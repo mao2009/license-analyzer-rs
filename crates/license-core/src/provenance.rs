@@ -136,6 +136,8 @@ pub enum ProvenanceError {
     NotFound(String),
     #[error("provenance ledger path escapes the analysis root: {0}")]
     Escape(String),
+    #[error("provenance ledger cannot be read (permission denied): {0}")]
+    PermissionDenied(String),
     #[error("invalid provenance ledger TOML: {0}")]
     Toml(#[from] toml::de::Error),
     #[error("unsupported provenance schema_version '{0}' (supported: {LEDGER_SCHEMA_VERSION})")]
@@ -160,12 +162,27 @@ pub fn load_ledger(root: &SafeRoot, rel: &str) -> Result<ProvenanceLedger, Prove
     let path = root.resolve(rel).map_err(|e| match e {
         // A missing ledger is a missing input, not a traversal attempt.
         crate::fsutil::PathError::NotFound(p) => ProvenanceError::NotFound(p),
+        crate::fsutil::PathError::Io { path, source }
+            if source.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            ProvenanceError::PermissionDenied(path)
+        }
+        crate::fsutil::PathError::Io { path, source } => ProvenanceError::Io(std::io::Error::new(
+            source.kind(),
+            format!("{path}: {source}"),
+        )),
         other => ProvenanceError::Escape(other.to_string()),
     })?;
     if !path.exists() {
         return Err(ProvenanceError::NotFound(rel.to_string()));
     }
-    let text = std::fs::read_to_string(&path)?;
+    let text = std::fs::read_to_string(&path).map_err(|source| {
+        if source.kind() == std::io::ErrorKind::PermissionDenied {
+            ProvenanceError::PermissionDenied(rel.to_string())
+        } else {
+            ProvenanceError::Io(source)
+        }
+    })?;
     parse_ledger(&text)
 }
 
@@ -561,6 +578,40 @@ commit = "abc123"
         let (_dir, root) = root();
         let err = load_ledger(&root, "../provenance.toml").unwrap_err();
         assert!(matches!(err, ProvenanceError::Escape(_)), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_ledger_is_permission_denied_not_escape() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("provenance.toml");
+        std::fs::write(&path, "schema_version = \"1\"\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let root = SafeRoot::new(dir.path()).unwrap();
+        let result = load_ledger(&root, "provenance.toml");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        // A privileged user can still read the file; only assert the error
+        // class when the read actually failed.
+        match result {
+            Ok(_) => {}
+            Err(ProvenanceError::PermissionDenied(_)) => {}
+            Err(other) => panic!("permission errors must keep their own class: {other}"),
+        }
+    }
+
+    #[test]
+    fn directory_ledger_is_an_io_error_not_escape() {
+        let (dir, root) = root();
+        std::fs::create_dir(dir.path().join("provenance.toml")).unwrap();
+        let err = load_ledger(&root, "provenance.toml").unwrap_err();
+        assert!(
+            !matches!(
+                err,
+                ProvenanceError::Escape(_) | ProvenanceError::NotFound(_)
+            ),
+            "an unreadable ledger is not a traversal: {err}"
+        );
     }
 
     #[test]

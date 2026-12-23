@@ -538,6 +538,14 @@ pub fn analyze_dependencies(root: &SafeRoot, options: &DependencyOptions) -> Dep
                 })
                 .detected(p.id.clone())
                 .rationale("A missing license field does not prove there is no license, but it cannot be verified from metadata.")
+                .evidence(format!("package:{}@{}", p.name, p.version))
+                .evidence(format!(
+                    "origin:{}",
+                    p.source
+                        .clone()
+                        .unwrap_or_else(|| format!("path:{}", p.manifest_path))
+                ))
+                .evidence("license-expression:none")
                 .unverified("license of this package")
                 .suggestion("inspect the package manifest/license files and record the result"),
             );

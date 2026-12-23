@@ -9,6 +9,7 @@
     "tool",
     "tool_version",
     "status",
+    "analysis",
     "analysis_scope",
     "evidence",
     "summary",
@@ -54,6 +55,9 @@
         "null"
       ],
       "description": "Command-specific detail payload (dependency graph, similarity report, provenance ledger, package audit). The common report fields stay at the top level."
+    },
+    "analysis": {
+      "$ref": "#/$defs/analysis_identity"
     }
   },
   "$defs": {
@@ -369,7 +373,8 @@
         "message",
         "location",
         "detected",
-        "rationale"
+        "rationale",
+        "fingerprint"
       ],
       "properties": {
         "id": {
@@ -436,6 +441,57 @@
           "items": {
             "type": "string"
           }
+        },
+        "fingerprint": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "analysis_identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "tool_build",
+        "session"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "scan",
+            "dependencies",
+            "check",
+            "report",
+            "provenance",
+            "compare",
+            "package-audit",
+            "contract-change",
+            "validate-contract",
+            "unknown"
+          ]
+        },
+        "repository": {
+          "type": "string"
+        },
+        "source_head": {
+          "type": "string"
+        },
+        "source_prefix": {
+          "type": "string"
+        },
+        "config_digest": {
+          "type": "string"
+        },
+        "input_digest": {
+          "type": "string"
+        },
+        "tool_build": {
+          "type": "string"
+        },
+        "session": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
         }
       }
     }

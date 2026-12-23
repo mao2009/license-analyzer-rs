@@ -1,8 +1,8 @@
 use license_contract::{contract_digest, load_contract, Contract};
 use license_core::compat::UseMode;
 use license_core::diagnostic::{
-    ApprovalBinding, Diagnostic, Disposition, Evidence, ExecutionFailure, Scope, Severity,
-    ToolEvidence,
+    build_stamp, ApprovalBinding, Diagnostic, Disposition, Evidence, ExecutionFailure, Scope,
+    Severity, ToolEvidence, SCHEMA_VERSION,
 };
 use license_core::fsutil::SafeRoot;
 use std::path::PathBuf;
@@ -275,6 +275,12 @@ impl AnalysisContext {
                 detail: Some(self.head_source.clone()),
             });
         }
+        tools.push(ToolEvidence {
+            name: "license-analyzer".into(),
+            version: Some(build_stamp()),
+            status: "USED".into(),
+            detail: Some(format!("report schema {SCHEMA_VERSION}")),
+        });
         tools.push(ToolEvidence {
             name: "cargo".into(),
             version: Command::new("cargo")

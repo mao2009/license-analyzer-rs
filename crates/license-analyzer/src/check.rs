@@ -14,8 +14,8 @@ use license_core::deps::{
     analyze_dependencies, DependencyOptions, DependencyPackage, DependencyReport,
 };
 use license_core::diagnostic::{
-    AnalysisStatus, ApprovalBinding, Diagnostic, Disposition, Evidence, ExecutionFailure, Location,
-    Report, Scope, Severity, Summary, ToolEvidence,
+    AnalysisIdentity, AnalysisStatus, ApprovalBinding, Diagnostic, Disposition, Evidence,
+    ExecutionFailure, Location, Report, Scope, Severity, Summary, ToolEvidence,
 };
 use license_core::fsutil::{walk, SafeRoot, WalkOptions};
 use license_core::provenance::{
@@ -50,6 +50,7 @@ impl AnalysisOutcome {
 }
 
 struct OutcomeBuilder {
+    kind: &'static str,
     ctx: AnalysisContext,
     diagnostics: Vec<Diagnostic>,
     scan: Option<ScanResult>,
@@ -69,11 +70,12 @@ struct OutcomeBuilder {
 }
 
 impl OutcomeBuilder {
-    fn new(request: AnalysisRequest) -> Self {
+    fn new(request: AnalysisRequest, kind: &'static str) -> Self {
         let ctx = AnalysisContext::load(request);
         let diagnostics = ctx.init_diagnostics.clone();
         let incomplete = ctx.contract.is_none() && ctx.request.require_contract;
         Self {
+            kind,
             ctx,
             diagnostics,
             scan: None,
@@ -192,6 +194,14 @@ impl OutcomeBuilder {
             }
         }
         let mut report = Report::new(self.scope, evidence, self.diagnostics);
+        report.analysis = AnalysisIdentity::new(
+            self.kind,
+            self.ctx.git.repository.clone(),
+            self.ctx.head.clone(),
+            Some(git_prefix(self.ctx.root.root())),
+            self.ctx.contract_digest(),
+            report.evidence.input_digest.clone(),
+        );
         if self.incomplete {
             report.status = AnalysisStatus::AnalysisIncomplete;
         }
@@ -216,7 +226,7 @@ impl OutcomeBuilder {
 
 /// License scan only (no policy verdict).
 pub fn run_scan(request: AnalysisRequest) -> AnalysisOutcome {
-    let mut b = OutcomeBuilder::new(request);
+    let mut b = OutcomeBuilder::new(request, "scan");
     let contract = b.contract_or_default();
     let scan = scan_project(
         &b.ctx.root,
@@ -254,7 +264,7 @@ pub fn run_scan(request: AnalysisRequest) -> AnalysisOutcome {
 
 /// Dependency graph only.
 pub fn run_dependencies(request: AnalysisRequest) -> AnalysisOutcome {
-    let mut b = OutcomeBuilder::new(request);
+    let mut b = OutcomeBuilder::new(request, "dependencies");
     let report = analyze_dependencies(
         &b.ctx.root,
         &DependencyOptions {
@@ -465,7 +475,7 @@ fn provenance_analysis(
 
 /// Provenance ledger validation and coverage.
 pub fn run_provenance(request: AnalysisRequest) -> AnalysisOutcome {
-    let mut b = OutcomeBuilder::new(request);
+    let mut b = OutcomeBuilder::new(request, "provenance");
     let contract = b.contract_or_default();
     let paths = source_paths_for_provenance(&b.ctx.root, &contract, 200_000);
     provenance_analysis(&mut b, None, paths);
@@ -735,7 +745,7 @@ fn similarity_analysis(
 
 /// Similarity comparison. `in_root_only` must be true for MCP callers.
 pub fn run_compare(request: AnalysisRequest, in_root_only: bool) -> AnalysisOutcome {
-    let mut b = OutcomeBuilder::new(request);
+    let mut b = OutcomeBuilder::new(request, "compare");
     let reference = b.ctx.request.reference.clone();
     similarity_analysis(&mut b, reference.as_deref(), in_root_only);
     b.finish()
@@ -1725,7 +1735,7 @@ fn coverage_checks(b: &mut OutcomeBuilder) {
 /// Full check: license scan, dependencies, policy, provenance, optional
 /// similarity and contract change detection.
 pub fn run_check(request: AnalysisRequest) -> AnalysisOutcome {
-    let mut b = OutcomeBuilder::new(request);
+    let mut b = OutcomeBuilder::new(request, "check");
     if b.ctx.contract.is_none() {
         return b.finish();
     }
@@ -1799,7 +1809,7 @@ pub fn run_check(request: AnalysisRequest) -> AnalysisOutcome {
 /// Distribution audit: package file lists, license/NOTICE inclusion, publish
 /// order and internal dependency versions.
 pub fn run_package_audit(request: AnalysisRequest) -> AnalysisOutcome {
-    let mut b = OutcomeBuilder::new(request);
+    let mut b = OutcomeBuilder::new(request, "package-audit");
     if b.ctx.contract.is_none() {
         return b.finish();
     }
@@ -1822,13 +1832,13 @@ pub fn run_package_audit(request: AnalysisRequest) -> AnalysisOutcome {
 
 /// Validate the contract only. A valid contract yields no findings.
 pub fn run_validate_contract(request: AnalysisRequest) -> AnalysisOutcome {
-    let b = OutcomeBuilder::new(request);
+    let b = OutcomeBuilder::new(request, "validate-contract");
     b.finish()
 }
 
 /// Compare a trusted base contract against the candidate contract.
 pub fn run_contract_change(request: AnalysisRequest) -> AnalysisOutcome {
-    let mut b = OutcomeBuilder::new(request);
+    let mut b = OutcomeBuilder::new(request, "contract-change");
     if b.ctx.contract.is_none() {
         return b.finish();
     }

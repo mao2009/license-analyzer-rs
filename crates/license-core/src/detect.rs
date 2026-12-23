@@ -87,28 +87,64 @@ pub enum LicenseFileKind {
 }
 
 /// Classify a file name as a license/notice carrier.
+///
+/// The classification is name based and deliberately conservative: a text
+/// document is a carrier, a program or a build/configuration input is not.
+/// Structured documents (`LICENSE.json`, `NOTICE.yaml`, ...) are carriers
+/// because their license information is parsed separately by
+/// [`structured_license_expressions`]; ordinary metadata such as
+/// `package.json` is not a carrier because its name is not a license name.
 pub fn license_file_kind(file_name: &str) -> Option<LicenseFileKind> {
-    let upper = file_name.to_ascii_uppercase();
-    let lower = file_name.to_ascii_lowercase();
-    // Configuration files such as `license.contract.toml` are not license
-    // carriers even though their name starts with "license".
-    // A license carrier is a text document, not a program or a build
-    // input: `license-analyze.sh` or `LICENSE.rs` merely mention the word.
+    // Only the base name matters: a directory called `licenses/` must not turn
+    // every file below it into a carrier.
+    let base = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
+    let lower = base.to_ascii_lowercase();
+    let upper = base.to_ascii_uppercase();
+    let (stem, extension) = match lower.rsplit_once('.') {
+        Some((stem, extension)) => (stem, Some(extension)),
+        None => (lower.as_str(), None),
+    };
+
+    // Programs and build inputs merely mention the word "license":
+    // `license-analyze.sh`, `license_check.py`, `LICENSE.rs`.
     const CODE_EXTENSIONS: &[&str] = &[
-        ".sh", ".bash", ".zsh", ".fish", ".py", ".rs", ".c", ".h", ".cc", ".cpp", ".hpp", ".js",
-        ".ts", ".go", ".java", ".rb", ".pl", ".ps1", ".bat", ".cmd", ".lua", ".php", ".cs",
-        ".swift", ".kt", ".scala", ".r", ".jl", ".m", ".mm", ".json", ".yaml", ".yml", ".toml",
-        ".ini", ".cfg", ".conf", ".lock",
+        "sh", "bash", "zsh", "fish", "py", "rs", "c", "h", "cc", "cpp", "hpp", "js", "ts", "go",
+        "java", "rb", "pl", "ps1", "bat", "cmd", "lua", "php", "cs", "swift", "kt", "scala", "r",
+        "jl", "m", "mm", "ini", "cfg", "conf", "lock",
     ];
-    if CODE_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
-        || [
-            "contract", "notes", "audit", "policy", "template", "header", "report",
-        ]
-        .iter()
-        .any(|word| lower.contains(word))
+    if extension
+        .map(|ext| CODE_EXTENSIONS.contains(&ext))
+        .unwrap_or(false)
     {
         return None;
     }
+    // License-adjacent documents are not license grants.
+    if [
+        "contract", "notes", "audit", "policy", "template", "header", "report",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
+    {
+        return None;
+    }
+
+    // A carrier name starts with a carrier token and the token is either the
+    // whole stem or followed by a separator (`LICENSE-MIT`, `COPYING.LESSER`).
+    // This rejects `licensed.txt` and `licensor.json`.
+    const TOKENS: &[&str] = &[
+        "unlicense",
+        "license",
+        "licence",
+        "copying",
+        "notice",
+        "copyright",
+    ];
+    let token = TOKENS.iter().find(|token| stem.starts_with(**token))?;
+    let rest = &stem[token.len()..];
+    if !(rest.is_empty() || rest.starts_with(['-', '_', '.'])) {
+        return None;
+    }
+
     if upper.starts_with("UNLICENSE") {
         Some(LicenseFileKind::Unlicense)
     } else if upper.starts_with("LICENSE") || upper.starts_with("LICENCE") {
@@ -121,6 +157,166 @@ pub fn license_file_kind(file_name: &str) -> Option<LicenseFileKind> {
         Some(LicenseFileKind::Copyright)
     } else {
         None
+    }
+}
+
+/// Structured metadata document whose license information is machine readable.
+pub fn is_structured_carrier(file_name: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    ["json", "yaml", "yml", "toml", "xml"]
+        .iter()
+        .any(|ext| lower.ends_with(&format!(".{ext}")))
+}
+
+/// Extract declared license identifiers from a structured metadata document.
+///
+/// This is evidence extraction, not a compatibility judgement: expressions are
+/// returned verbatim and are validated by the caller.
+pub fn structured_license_expressions(text: &str, file_name: &str) -> Vec<String> {
+    let lower = file_name.to_ascii_lowercase();
+    let mut found = Vec::new();
+    if lower.ends_with(".json") {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
+            collect_json(&value, &mut found);
+        }
+    } else if lower.ends_with(".toml") {
+        if let Ok(value) = text.parse::<toml::Value>() {
+            collect_toml(&value, &mut found);
+        }
+    } else {
+        collect_yaml_like(text, &mut found);
+    }
+    found.retain(|value| {
+        let value = value.trim();
+        !value.is_empty() && value != "NONE" && value != "NOASSERTION" && value.len() <= 200
+    });
+    found.sort();
+    found.dedup();
+    found
+}
+
+const LICENSE_KEYS: &[&str] = &[
+    "license",
+    "licenseexpression",
+    "license-expression",
+    "licenseconcluded",
+    "licensedeclared",
+    "spdxlicense",
+    "licenseid",
+    "expression",
+];
+
+fn push_expression(value: &str, out: &mut Vec<String>) {
+    let value = value.trim().trim_matches(['"', '\'']);
+    if !value.is_empty() {
+        out.push(value.to_string());
+    }
+}
+
+fn collect_json(value: &serde_json::Value, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, child) in map {
+                let key = key.to_ascii_lowercase();
+                if LICENSE_KEYS.contains(&key.as_str()) {
+                    match child {
+                        serde_json::Value::String(s) => push_expression(s, out),
+                        serde_json::Value::Object(map) => {
+                            let mut found = false;
+                            for id_key in ["id", "name", "expression", "licenseid"] {
+                                if let Some(serde_json::Value::String(s)) = map.get(id_key) {
+                                    push_expression(s, out);
+                                    found = true;
+                                }
+                            }
+                            if !found {
+                                collect_json(child, out);
+                            }
+                        }
+                        serde_json::Value::Array(items) => {
+                            for item in items {
+                                if let serde_json::Value::String(s) = item {
+                                    push_expression(s, out);
+                                } else {
+                                    collect_json(item, out);
+                                }
+                            }
+                        }
+                        other => collect_json(other, out),
+                    }
+                } else {
+                    collect_json(child, out);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_json(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_toml(value: &toml::Value, out: &mut Vec<String>) {
+    match value {
+        toml::Value::Table(table) => {
+            for (key, child) in table {
+                let key = key.to_ascii_lowercase();
+                if LICENSE_KEYS.contains(&key.as_str()) {
+                    match child {
+                        toml::Value::String(s) => push_expression(s, out),
+                        toml::Value::Table(table) => {
+                            let mut found = false;
+                            for id_key in ["id", "name", "expression", "licenseid"] {
+                                if let Some(toml::Value::String(s)) = table.get(id_key) {
+                                    push_expression(s, out);
+                                    found = true;
+                                }
+                            }
+                            if !found {
+                                collect_toml(child, out);
+                            }
+                        }
+                        toml::Value::Array(items) => {
+                            for item in items {
+                                if let toml::Value::String(s) = item {
+                                    push_expression(s, out);
+                                } else {
+                                    collect_toml(item, out);
+                                }
+                            }
+                        }
+                        other => collect_toml(other, out),
+                    }
+                } else {
+                    collect_toml(child, out);
+                }
+            }
+        }
+        toml::Value::Array(items) => {
+            for item in items {
+                collect_toml(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_yaml_like(text: &str, out: &mut Vec<String>) {
+    for line in text.lines() {
+        let trimmed = line.trim().trim_start_matches('-').trim();
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = trimmed.split_once(':') else {
+            continue;
+        };
+        if !LICENSE_KEYS.contains(&key.trim().to_ascii_lowercase().as_str()) {
+            continue;
+        }
+        let value = value.trim().trim_matches(['"', '\'']);
+        push_expression(value, out);
     }
 }
 
@@ -768,6 +964,64 @@ mod tests {
         assert_eq!(license_file_kind("scripts/license-analyze.sh"), None);
         assert_eq!(license_file_kind("license_check.py"), None);
         assert_eq!(license_file_kind("LICENSE.rs"), None);
+        // A directory named like a license does not make every file a carrier.
+        assert_eq!(license_file_kind("licenses/README.txt"), None);
+        // Ordinary words that merely start with a token are not carriers.
+        assert_eq!(license_file_kind("licensed.txt"), None);
+        assert_eq!(license_file_kind("licensor.md"), None);
+        // Structured license documents are carriers: their content is parsed.
+        assert_eq!(
+            license_file_kind("LICENSE.json"),
+            Some(LicenseFileKind::License)
+        );
+        assert_eq!(
+            license_file_kind("LICENSE.spdx.json"),
+            Some(LicenseFileKind::License)
+        );
+        assert_eq!(
+            license_file_kind("NOTICE.yaml"),
+            Some(LicenseFileKind::Notice)
+        );
+        // ... but package metadata and the project's own contract are not.
+        assert_eq!(license_file_kind("package.json"), None);
+        assert_eq!(license_file_kind("provenance.toml"), None);
+    }
+
+    #[test]
+    fn structured_license_information_is_extracted() {
+        let json = r#"{
+            "name": "demo",
+            "license": "MIT OR Apache-2.0",
+            "dependencies": { "left-pad": { "license": { "id": "ISC" } } }
+        }"#;
+        let found = structured_license_expressions(json, "package.json");
+        assert_eq!(found, vec!["ISC", "MIT OR Apache-2.0"]);
+
+        let spdx = r#"{
+            "spdxVersion": "SPDX-2.3",
+            "licenseConcluded": "GPL-2.0-only",
+            "hasExtractedLicensingInfos": [{ "licenseId": "LicenseRef-Custom" }]
+        }"#;
+        let found = structured_license_expressions(spdx, "LICENSE.spdx.json");
+        assert_eq!(found, vec!["GPL-2.0-only", "LicenseRef-Custom"]);
+
+        let toml = "[package]\nname = \"x\"\nlicense = \"MIT\"\n";
+        assert_eq!(
+            structured_license_expressions(toml, "Cargo.toml"),
+            vec!["MIT"]
+        );
+
+        let yaml = "name: x\nlicense: BSD-3-Clause\n";
+        assert_eq!(
+            structured_license_expressions(yaml, "pkg.yaml"),
+            vec!["BSD-3-Clause"]
+        );
+
+        // A structured file without any license information yields nothing;
+        // the caller decides whether that is suspicious.
+        assert!(structured_license_expressions("{\"name\":\"x\"}", "x.json").is_empty());
+        // NOASSERTION is not a license.
+        assert!(structured_license_expressions("license: NOASSERTION\n", "x.yaml").is_empty());
     }
 
     #[test]
