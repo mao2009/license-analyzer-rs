@@ -30,6 +30,7 @@ contract weakening and requires trusted owner approval.
 | LIC022 | Package missing from lockfile | The resolve graph and `Cargo.lock` disagree. |
 | LIC023 | Duplicate crate names | Multiple versions of one crate are resolved; identity must include the version. Informational. |
 | LIC024 | Dependency license unknown | A package declares neither `license` nor `license-file`. |
+| LIC025 | Dependency analysis not applicable | No `Cargo.toml` exists at the analysis root, so there is no Rust dependency graph to check. Informational; not a blocker. |
 | LIC030 | Denied license | A dependency or file uses a license the contract denies. |
 | LIC031 | Conditional license / obligations | A license is allowed only under conditions that were not verified, or technical obligations were collected. |
 | LIC032 | License not covered by policy | Fail-closed: no allow/deny/conditional rule matched. |

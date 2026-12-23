@@ -96,7 +96,7 @@ impl LockfileInfo {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DependencyCounts {
     pub packages: usize,
     pub workspace_members: usize,
@@ -133,6 +133,12 @@ impl DependencyReport {
 
     pub fn is_complete(&self) -> bool {
         self.status == "COMPLETE"
+    }
+
+    /// No Cargo manifest exists at the analysis root, so there is no dependency
+    /// graph to resolve. This is not a failure and not a clean graph.
+    pub fn is_not_applicable(&self) -> bool {
+        self.status == "NOT_APPLICABLE"
     }
 }
 
@@ -250,6 +256,51 @@ fn cargo_metadata(root: &SafeRoot, options: &DependencyOptions) -> Result<Metada
 /// Run dependency analysis. Failures are reported as diagnostics and an
 /// incomplete status; they are never silently treated as an empty graph.
 pub fn analyze_dependencies(root: &SafeRoot, options: &DependencyOptions) -> DependencyReport {
+    let feature_selection = if options.all_features {
+        "all-features"
+    } else {
+        "default-features"
+    }
+    .to_string();
+
+    // A project without a Cargo manifest has no Rust dependency graph. Report
+    // that explicitly: running `cargo metadata` here would only produce a
+    // resolution failure, which is not the same thing as a missing analysis.
+    // Only a definite NotFound counts as absent. An inaccessible manifest is
+    // not evidence that this is a non-Rust project, so it falls through to
+    // cargo metadata and is reported as a fail-closed LIC020 blocker.
+    let manifest = root.root().join("Cargo.toml");
+    let manifest_missing = matches!(
+        std::fs::metadata(&manifest),
+        Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
+    );
+    if manifest_missing {
+        return DependencyReport {
+            status: "NOT_APPLICABLE".into(),
+            workspace_root: root.root().display().to_string(),
+            feature_selection,
+            packages: Vec::new(),
+            edges: Vec::new(),
+            declared: Vec::new(),
+            lockfile: LockfileInfo::default(),
+            counts: DependencyCounts::default(),
+            diagnostics: vec![Diagnostic::new(
+                "LIC025",
+                Severity::Info,
+                "Dependency analysis not applicable",
+                "No Cargo.toml at the analysis root; this is not a Rust/Cargo project.",
+            )
+            .disposition(Disposition::Optional)
+            .detected("Cargo.toml not found")
+            .rationale(
+                "There is no Cargo dependency graph to resolve, so no dependency license \
+                 conclusion is claimed.",
+            )
+            .unverified("dependency licenses (no Cargo manifest)")
+            .suggestion("analyze dependencies with the project's actual package manager")],
+        };
+    }
+
     let mut diagnostics = Vec::new();
     let lockfile = read_lockfile(root, options.max_lockfile_bytes);
     if !lockfile.present {
@@ -586,11 +637,7 @@ pub fn analyze_dependencies(root: &SafeRoot, options: &DependencyOptions) -> Dep
     DependencyReport {
         status: status.to_string(),
         workspace_root,
-        feature_selection: if options.all_features {
-            "all-features".into()
-        } else {
-            "default-features".into()
-        },
+        feature_selection,
         packages,
         edges,
         declared,
@@ -603,6 +650,7 @@ pub fn analyze_dependencies(root: &SafeRoot, options: &DependencyOptions) -> Dep
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn package_identity_includes_version() {
@@ -636,12 +684,124 @@ mod tests {
     }
 
     #[test]
+    fn missing_manifest_is_not_applicable_not_a_blocker() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = SafeRoot::new(dir.path()).unwrap();
+        let report = analyze_dependencies(&root, &DependencyOptions::default());
+        assert_eq!(report.status, "NOT_APPLICABLE");
+        assert!(report.is_not_applicable());
+        assert!(!report.is_complete());
+        assert!(report.packages.is_empty());
+        assert!(report
+            .diagnostics
+            .iter()
+            .any(|d| d.id == "LIC025" && d.severity == Severity::Info));
+        assert!(!report
+            .diagnostics
+            .iter()
+            .any(|d| d.id == "LIC020" || d.id == "LIC021"));
+        assert!(report.diagnostics.iter().all(|d| !d.is_merge_blocker()));
+    }
+
+    #[test]
     fn metadata_failure_is_diagnostic_not_empty_success() {
         let dir = tempfile::tempdir().unwrap();
+        // A manifest exists, so dependency analysis applies; the manifest is
+        // deliberately invalid so cargo metadata fails.
+        std::fs::write(dir.path().join("Cargo.toml"), "not a manifest").unwrap();
         let root = SafeRoot::new(dir.path()).unwrap();
         let report = analyze_dependencies(&root, &DependencyOptions::default());
         assert_eq!(report.status, "ANALYSIS_INCOMPLETE");
         assert!(report.diagnostics.iter().any(|d| d.id == "LIC020"));
         assert!(report.packages.is_empty());
+    }
+
+    fn write_package(dir: &Path, name: &str) {
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+        std::fs::write(
+            dir.join("Cargo.lock"),
+            format!("version = 4\n\n[[package]]\nname = \"{name}\"\nversion = \"0.1.0\"\n"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn mixed_language_project_with_manifest_is_analyzed_not_na() {
+        let dir = tempfile::tempdir().unwrap();
+        write_package(dir.path(), "mixed");
+        std::fs::write(dir.path().join("main.c"), "int main(void) { return 0; }\n").unwrap();
+        let root = SafeRoot::new(dir.path()).unwrap();
+        let report = analyze_dependencies(&root, &DependencyOptions::default());
+        assert!(report.is_complete(), "{:?}", report.diagnostics);
+        assert!(!report.is_not_applicable());
+        assert!(report.diagnostics.iter().all(|d| d.id != "LIC025"));
+    }
+
+    #[test]
+    fn workspace_members_regression() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n",
+        )
+        .unwrap();
+        for name in ["member-a", "member-b"] {
+            let member = dir.path().join(name.trim_start_matches("member-"));
+            std::fs::create_dir_all(member.join("src")).unwrap();
+            std::fs::write(
+                member.join("Cargo.toml"),
+                format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+            )
+            .unwrap();
+            std::fs::write(member.join("src/main.rs"), "fn main() {}\n").unwrap();
+        }
+        std::fs::write(
+            dir.path().join("Cargo.lock"),
+            "version = 4\n\n[[package]]\nname = \"member-a\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"member-b\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        let root = SafeRoot::new(dir.path()).unwrap();
+        let report = analyze_dependencies(&root, &DependencyOptions::default());
+        assert!(report.is_complete(), "{:?}", report.diagnostics);
+        assert_eq!(report.counts.workspace_members, 2);
+        assert!(report
+            .packages
+            .iter()
+            .any(|p| p.name == "member-a" && p.workspace_member));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_manifest_is_incomplete_not_not_applicable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct Restore(PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::write(locked.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let _restore = Restore(locked.clone());
+
+        let root = SafeRoot::new(&locked).unwrap();
+        let report = analyze_dependencies(&root, &DependencyOptions::default());
+        assert!(!report.is_not_applicable());
+        assert_eq!(report.status, "ANALYSIS_INCOMPLETE");
+        assert!(report
+            .diagnostics
+            .iter()
+            .any(|d| d.id == "LIC020" && d.is_merge_blocker()));
     }
 }

@@ -50,6 +50,9 @@ Runs `cargo metadata --locked --offline` (read-only) and reports the resolved gr
 normal/dev/build kinds, optional and target-specific declarations, git/path sources,
 workspace members, duplicate crate names, packages without a license, and lockfile
 consistency. A failed resolution is `ANALYSIS_INCOMPLETE`, never an empty graph.
+When the analysis root has no `Cargo.toml`, the dependency report is
+`NOT_APPLICABLE` with an INFO diagnostic (`LIC025`); it is not a blocker and no
+dependency license conclusion is claimed.
 
 ### `provenance`
 

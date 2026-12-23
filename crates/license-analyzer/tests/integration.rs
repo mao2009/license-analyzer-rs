@@ -1,8 +1,9 @@
 use license_analyzer::{
-    run_check, run_compare, run_contract_change, run_provenance, run_scan, AnalysisRequest,
+    run_check, run_compare, run_contract_change, run_dependencies, run_provenance, run_scan,
+    AnalysisRequest,
 };
 use license_core::compat::UseMode;
-use license_core::diagnostic::Severity;
+use license_core::diagnostic::{AnalysisStatus, Severity};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -79,6 +80,55 @@ fn dependency_policy_denies_gpl() {
         .flat_map(|a| a.per_term.iter())
         .any(|t| t.license.starts_with("Apache-2.0")
             && t.obligations.iter().any(|o| o.id == "NOTICE")));
+}
+
+#[test]
+fn dependencies_are_not_applicable_without_cargo_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("main.c"), "int main(void) { return 0; }\n").unwrap();
+    let outcome = run_dependencies(AnalysisRequest {
+        root: dir.path().to_path_buf(),
+        require_contract: false,
+        ..AnalysisRequest::default()
+    });
+    let deps = outcome.dependencies.unwrap();
+    assert_eq!(deps.status, "NOT_APPLICABLE");
+    assert!(deps.is_not_applicable());
+    assert!(deps.packages.is_empty());
+    assert!(!deps
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC020" || d.id == "LIC021"));
+    assert!(deps
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC025" && d.severity == Severity::Info));
+    assert_eq!(outcome.report.status, AnalysisStatus::Complete);
+    assert_eq!(outcome.report.summary.merge_blockers, 0);
+    assert!(outcome
+        .report
+        .evidence
+        .tools
+        .iter()
+        .any(|t| t.name == "cargo metadata" && t.status == "SKIPPED"));
+}
+
+#[test]
+fn dependencies_are_complete_for_rust_fixture() {
+    let (_dir, root) = project_fixture();
+    let outcome = run_dependencies(AnalysisRequest {
+        root,
+        require_contract: false,
+        ..AnalysisRequest::default()
+    });
+    let deps = outcome.dependencies.unwrap();
+    assert!(deps.is_complete());
+    assert!(deps.packages.iter().any(|p| p.name == "mit-dep"));
+    assert!(!deps
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC020" || d.id == "LIC021"));
+    assert_eq!(outcome.report.status, AnalysisStatus::Complete);
 }
 
 #[test]
