@@ -176,6 +176,13 @@ jobs:
           cargo run -p license-cli -- --path . --base "$BASE_SHA" --head "$CANDIDATE_HEAD" --bootstrap-approved-head "$BOOTSTRAP_APPROVED_HEAD" check-contract-change
       # Candidate functional verification is deliberately last. It is not a
       # trust-boundary check and its result never clears a contract weakening.
+      # The analyzer runs `cargo metadata --offline --locked`, which resolves
+      # every platform-specific dependency, not only the ones this runner
+      # builds. Fetch the whole lockfile first or a fresh checkout reports
+      # LIC020 for crates that were never downloaded.
+      - name: Fetch the full lockfile for the candidate check
+        shell: bash
+        run: cargo fetch --locked
       - name: Candidate analyzer functional check
         shell: bash
         run: |
