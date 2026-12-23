@@ -7,8 +7,10 @@ remediation and evidence.
 Severity: `INFO`, `MINOR`, `MEDIUM`, `MAJOR`, `CRITICAL`.
 Disposition: `MERGE_BLOCKER`, `FOLLOW_UP`, `OPTIONAL`.
 
-A contract `[severity]` override changes display severity only. It never changes
-disposition, so it cannot turn a merge blocker into a pass.
+A contract `[severity]` override changes the reported severity and therefore the
+exit gate (which counts CRITICAL/MAJOR), but it never changes disposition, so a
+MERGE_BLOCKER remains a blocker. Adding or lowering an override is itself treated as
+contract weakening and requires trusted owner approval.
 
 ## Catalog
 

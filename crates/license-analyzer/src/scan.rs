@@ -1,8 +1,8 @@
 use license_contract::Contract;
 use license_core::detect::{
     cargo_license_declarations, classify_license_text, copyright_lines, find_spdx_headers,
-    is_source_extension, license_file_kind, CargoLicenseDeclaration, Confidence, CustomTerm,
-    LicenseFileKind, TextMatch,
+    find_spdx_headers_in_source, is_source_extension, license_file_kind, CargoLicenseDeclaration,
+    Confidence, CustomTerm, LicenseFileKind, TextMatch,
 };
 use license_core::diagnostic::{
     Diagnostic, Disposition, Location, Scope, ScopeExclusion, ScopeLimits, Severity,
@@ -560,7 +560,7 @@ pub fn scan_project(root: &SafeRoot, contract: &Contract, options: &ScanOptions)
                             .rationale("License headers may be misread."),
                         );
                     }
-                    let headers = find_spdx_headers(&text.content);
+                    let headers = find_spdx_headers_in_source(&text.content);
                     if headers.is_empty() {
                         result.source_files_without_header += 1;
                     }

@@ -60,6 +60,10 @@ include = []
 pattern = "target/**"
 reason = "build artifacts are not source"
 
+[[scope.exclude]]
+pattern = "fixtures/**"
+reason = "test data intentionally contains varied third-party license texts; fixtures are not distributed"
+
 [evidence]
 require_head = true
 require_contract_digest = true

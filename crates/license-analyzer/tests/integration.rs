@@ -453,7 +453,7 @@ fn exception_path_is_matched_relative_to_root() {
 
 [[exceptions]]
 id = "EX-PATH"
-path = "vendor/gpl-dep/Cargo.toml"
+path = "vendor/gpl-dep/**"
 reason = "path-scoped test exception"
 
 [exceptions.approval]

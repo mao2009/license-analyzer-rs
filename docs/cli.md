@@ -111,7 +111,7 @@ Runs the read-only MCP server over stdio. Nothing else is written to stdout.
 | --- | --- |
 | 0 | No blocking findings (critical/major or `MERGE_BLOCKER`). |
 | 1 | At least one blocking finding. |
-| 2 | Configuration/input error (`LIC000`, `LIC060`), failed analysis, or `--strict` with incomplete analysis. |
+| 2 | Configuration/input error (`LIC000`, `LIC060`), `status = FAILED`, or `--strict` with incomplete analysis. A dependency-resolution failure (`LIC020`) is exit 1 unless `--strict`. |
 
 A run that analyzed nothing, or whose dependency resolution failed, is never exit 0
 in strict mode, and its report status is `ANALYSIS_INCOMPLETE`.

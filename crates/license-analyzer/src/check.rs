@@ -1397,6 +1397,196 @@ fn contract_change_analysis(b: &mut OutcomeBuilder) {
     }
 }
 
+fn file_exception_applies(
+    contract: &Contract,
+    path: &str,
+    license_id: &str,
+    head: Option<&str>,
+) -> Option<String> {
+    contract.exceptions.iter().find_map(|exception| {
+        let path_ok = exception
+            .path
+            .as_ref()
+            .map(|p| {
+                glob::Pattern::new(p)
+                    .map(|g| g.matches(path))
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
+        if !path_ok {
+            return None;
+        }
+        let license_ok = exception
+            .license
+            .as_ref()
+            .map(|l| {
+                ParsedExpression::parse(l)
+                    .map(|p| {
+                        p.license_ids()
+                            .iter()
+                            .any(|x| license_key(x) == license_key(license_id))
+                    })
+                    .unwrap_or(false)
+            })
+            .unwrap_or(true);
+        let head_ok = exception
+            .target_head
+            .as_ref()
+            .map(|t| head == Some(t.as_str()))
+            .unwrap_or(true);
+        if license_ok && head_ok {
+            Some(exception.id.clone())
+        } else {
+            None
+        }
+    })
+}
+
+fn evaluate_file_policy(b: &mut OutcomeBuilder, scan: &ScanResult, contract: &Contract) {
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut evaluate = |b: &mut OutcomeBuilder,
+                        path: &str,
+                        line: Option<u32>,
+                        license_id: &str,
+                        source: &str| {
+        if !seen.insert((path.to_string(), license_id.to_string())) {
+            return;
+        }
+        if let Some(exception) =
+            file_exception_applies(contract, path, license_id, b.ctx.head.as_deref())
+        {
+            let location = match line {
+                Some(line) => Location::at(path, line),
+                None => Location::file(path),
+            };
+            b.add([Diagnostic::new(
+                "LIC034",
+                Severity::Info,
+                "Contract exception applied to a file",
+                format!("{path}: {license_id} is covered by exception {exception}"),
+            )
+            .at(location)
+            .disposition(Disposition::Optional)
+            .detected(exception)
+            .rationale("The exception suppresses only the matching policy verdict; obligations and compatibility still apply.")
+            .unverified("approval authenticity is not established by this run")]);
+            return;
+        }
+        let (rank, class) = policy_term_class(contract, license_id);
+        let location = match line {
+            Some(line) => Location::at(path, line),
+            None => Location::file(path),
+        };
+        match class {
+            "DENIED" => b.add([Diagnostic::new(
+                "LIC030",
+                Severity::Critical,
+                "Denied license in file",
+                format!("{path}: {license_id} ({source})"),
+            )
+            .at(location)
+            .disposition(Disposition::MergeBlocker)
+            .detected(license_id.to_string())
+            .rationale("The contract explicitly denies this license, and this file carries it.")]),
+            "NOT_COVERED" => b.add([Diagnostic::new(
+                "LIC032",
+                Severity::Major,
+                "File license is not covered by policy",
+                format!("{path}: {license_id} ({source})"),
+            )
+            .at(location)
+            .disposition(Disposition::MergeBlocker)
+            .detected(license_id.to_string())
+            .rationale("Fail-closed: a file license that is neither allowed, denied nor conditional is not a pass.")]),
+            "CONDITIONAL" => {
+                let conditions: Vec<String> = contract
+                    .policy
+                    .conditional
+                    .iter()
+                    .filter(|c| {
+                        ParsedExpression::parse(&c.license)
+                            .map(|p| p.license_ids().iter().any(|x| license_key(x) == license_key(license_id)))
+                            .unwrap_or(false)
+                    })
+                    .flat_map(|c| c.conditions.iter().cloned())
+                    .collect();
+                b.add([Diagnostic::new(
+                    "LIC031",
+                    Severity::Major,
+                    "Conditional license in file requires verification",
+                    format!(
+                        "{path}: {license_id}; conditions: {}",
+                        if conditions.is_empty() {
+                            "see contract".to_string()
+                        } else {
+                            conditions.join("; ")
+                        }
+                    ),
+                )
+                .at(location)
+                .disposition(Disposition::FollowUp)
+                .detected(license_id.to_string())
+                .rationale("The contract allows this license only under conditions that this run did not verify.")
+                .unverified(conditions.join("; "))]);
+            }
+            _ => {
+                let _ = rank;
+            }
+        }
+    };
+
+    for file in &scan.license_files {
+        for m in file
+            .detected
+            .iter()
+            .filter(|m| m.confidence != license_core::detect::Confidence::Low)
+        {
+            evaluate(b, &file.path, None, &m.id, "license text");
+        }
+    }
+    for header in &scan.source_headers {
+        match ParsedExpression::parse(&header.expression) {
+            Ok(expr) => {
+                for term in expr.terms() {
+                    if term.is_license_ref {
+                        b.add([Diagnostic::new(
+                            "LIC014",
+                            Severity::Medium,
+                            "Source header uses a LicenseRef",
+                            format!("{}:{}: {}", header.path, header.line, term.display()),
+                        )
+                        .at(Location::at(&header.path, header.line))
+                        .disposition(Disposition::FollowUp)
+                        .unverified("the referenced license text")]);
+                        continue;
+                    }
+                    evaluate(b, &header.path, Some(header.line), &term.id, "SPDX header");
+                }
+                if expr.has_with() {
+                    b.add([Diagnostic::new(
+                        "LIC033",
+                        Severity::Info,
+                        "Source header has an unevaluated exception",
+                        format!("{}:{}: {}", header.path, header.line, header.expression),
+                    )
+                    .at(Location::at(&header.path, header.line))
+                    .disposition(Disposition::FollowUp)
+                    .rationale("The SPDX exception text was not evaluated.")
+                    .unverified("effect of the SPDX exception")]);
+                }
+            }
+            Err(err) => b.add([Diagnostic::new(
+                "LIC011",
+                Severity::Major,
+                "Invalid SPDX header",
+                format!("{}:{}: {err}", header.path, header.line),
+            )
+            .at(Location::at(&header.path, header.line))
+            .disposition(Disposition::MergeBlocker)]),
+        }
+    }
+}
+
 fn coverage_checks(b: &mut OutcomeBuilder) {
     let contract = b.contract_or_default();
     let analyzed = b.scope.analyzed_files;
@@ -1528,6 +1718,7 @@ pub fn run_check(request: AnalysisRequest) -> AnalysisOutcome {
         b.dependencies = Some(deps);
     }
 
+    evaluate_file_policy(&mut b, &scan, &contract);
     let source_paths = scan.source_paths.clone();
     b.scan = Some(scan);
     provenance_analysis(&mut b, None, source_paths);

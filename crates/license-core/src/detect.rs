@@ -498,7 +498,15 @@ pub fn find_spdx_headers(text: &str) -> Vec<HeaderDeclaration> {
                     .trim_end_matches("-->")
                     .trim()
                     .to_string();
-                if !expression.is_empty() {
+                // Prose that mentions the marker (docs, string literals) is
+                // not a license header. A real header contains only SPDX
+                // expression characters.
+                let looks_like_expression = !expression.is_empty()
+                    && expression.chars().all(|c| {
+                        c.is_ascii_alphanumeric()
+                            || matches!(c, '-' | '.' | '+' | '(' | ')' | ' ' | ':')
+                    });
+                if looks_like_expression {
                     out.push(HeaderDeclaration {
                         expression,
                         line: idx as u32 + 1,
@@ -596,6 +604,25 @@ pub fn looks_like_short_notice(text: &str) -> bool {
         && (normalized.contains("licensed under")
             || normalized.contains("spdx license identifier")
             || normalized.contains("all rights reserved"))
+}
+
+/// SPDX headers in source code: the marker must appear in a comment line.
+/// Prose and string literals are ignored by the expression-character filter in
+/// [`find_spdx_headers`] plus this comment check.
+pub fn find_spdx_headers_in_source(text: &str) -> Vec<HeaderDeclaration> {
+    find_spdx_headers(text)
+        .into_iter()
+        .filter(|h| {
+            let line = h.raw.trim_start();
+            line.starts_with("//")
+                || line.starts_with("/*")
+                || line.starts_with('*')
+                || line.starts_with('#')
+                || line.starts_with("--")
+                || line.starts_with("<!--")
+                || line.starts_with(';')
+        })
+        .collect()
 }
 
 /// Convenience for source headers: find the first SPDX expression in a text.
@@ -733,12 +760,18 @@ mod tests {
 
     #[test]
     fn spdx_headers() {
-        let h = find_spdx_headers("// SPDX-License-Identifier: MIT OR Apache-2.0\n");
+        let h = find_spdx_headers_in_source("// SPDX-License-Identifier: MIT OR Apache-2.0\n");
         assert_eq!(h.len(), 1);
         assert_eq!(h[0].expression, "MIT OR Apache-2.0");
         assert_eq!(h[0].line, 1);
-        let h = find_spdx_headers("/* SPDX-License-Identifier: GPL-3.0-only */");
+        let h = find_spdx_headers_in_source("/* SPDX-License-Identifier: GPL-3.0-only */");
         assert_eq!(h[0].expression, "GPL-3.0-only");
+    }
+
+    #[test]
+    fn prose_mentioning_the_marker_is_not_a_header() {
+        let text = "/// `SPDX-License-Identifier:` / `SPDX-License-Expression:` headers\nlet x = \"SPDX-License-Identifier: MIT\\n\";";
+        assert!(find_spdx_headers_in_source(text).is_empty());
     }
 
     #[test]
