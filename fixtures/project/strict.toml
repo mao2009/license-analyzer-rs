@@ -1,0 +1,15 @@
+schema_version = "1"
+name = "fixture-project"
+project_license = "MIT"
+
+[policy]
+allowed = ["MIT", "Apache-2.0"]
+denied = ["GPL-3.0-only"]
+require_notice = false
+
+[scope]
+exclude = [{ pattern = "target/**", reason = "build artifacts" }]
+
+[coverage]
+min_files = 3
+require_dependency_analysis = true

@@ -1,0 +1,372 @@
+use license_analyzer::{
+    run_check, run_compare, run_contract_change, run_provenance, run_scan, AnalysisRequest,
+};
+use license_core::compat::UseMode;
+use license_core::diagnostic::Severity;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+fn project_fixture() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("project");
+    copy_dir(&workspace_root().join("fixtures/project"), &target);
+    (dir, target)
+}
+
+fn request(root: PathBuf) -> AnalysisRequest {
+    AnalysisRequest {
+        root,
+        contract_path: "strict.toml".into(),
+        provenance_path: Some("provenance.toml".into()),
+        use_mode: UseMode::StaticLink,
+        ..AnalysisRequest::default()
+    }
+}
+
+#[test]
+fn scan_detects_license_and_headers() {
+    let (_dir, root) = project_fixture();
+    let outcome = run_scan(request(root));
+    let scan = outcome.scan.unwrap();
+    assert!(scan
+        .license_files
+        .iter()
+        .any(|f| f.path == "LICENSE" && f.detected.iter().any(|m| m.id == "MIT")));
+    assert!(scan
+        .source_headers
+        .iter()
+        .any(|h| h.path == "src/lib.rs" && h.expression == "MIT"));
+    assert!(!scan.unknown_license_files.contains(&"LICENSE".to_string()));
+}
+
+#[test]
+fn dependency_policy_denies_gpl() {
+    let (_dir, root) = project_fixture();
+    let outcome = run_check(request(root));
+    let deps = outcome.dependencies.unwrap();
+    assert!(deps
+        .packages
+        .iter()
+        .any(|p| p.name == "gpl-dep" && p.direct));
+    assert!(deps.packages.iter().any(|p| p.name == "mit-dep"));
+    assert!(outcome
+        .report
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC030" && d.message.contains("gpl-dep")));
+    assert!(outcome.report.summary.merge_blockers > 0);
+}
+
+#[test]
+fn permissive_contract_does_not_erase_compatibility_conflict() {
+    let (_dir, root) = project_fixture();
+    let mut req = request(root);
+    req.contract_path = "permissive.toml".into();
+    let outcome = run_check(req);
+    // GPL is allowed by this contract, but MIT distribution + static link is
+    // still a technical compatibility conflict.
+    assert!(!outcome.report.diagnostics.iter().any(|d| d.id == "LIC030"));
+    assert!(outcome
+        .report
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC033" && d.severity == Severity::Critical));
+}
+
+#[test]
+fn provenance_valid_but_unverified_is_reported() {
+    let (_dir, root) = project_fixture();
+    let outcome = run_provenance(request(root));
+    let ledger = outcome.provenance.unwrap();
+    assert_eq!(ledger.entries.len(), 2);
+    assert!(outcome
+        .report
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC041" && d.message.contains("UNVERIFIED")));
+    assert!(!outcome
+        .report
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC040" && d.severity == Severity::Major));
+}
+
+#[test]
+fn provenance_missing_origin_is_blocking() {
+    let (_dir, root) = project_fixture();
+    std::fs::write(
+        root.join("bad-provenance.toml"),
+        r#"
+schema_version = "1"
+[[entries]]
+id = "P1"
+path = "src/lib.rs"
+kind = "translation"
+license = "GPL-3.0-only"
+verification = "UNVERIFIED"
+"#,
+    )
+    .unwrap();
+    let mut req = request(root);
+    req.provenance_path = Some("bad-provenance.toml".into());
+    let outcome = run_provenance(req);
+    assert!(outcome
+        .report
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC040" && d.severity == Severity::Major));
+}
+
+#[test]
+fn similarity_separates_translation_from_independent_implementation() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let reference_dir = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        workspace_root().join("fixtures/c-to-rust/translated.rs"),
+        source_dir.path().join("translated.rs"),
+    )
+    .unwrap();
+    std::fs::copy(
+        workspace_root().join("fixtures/c-to-rust/original.c"),
+        reference_dir.path().join("original.c"),
+    )
+    .unwrap();
+    let mut req = request(source_dir.path().to_path_buf());
+    req.require_contract = false;
+    req.reference = Some(reference_dir.path().to_path_buf());
+    req.cross_language = true;
+    let outcome = run_compare(req, false);
+    let report = outcome.similarity.unwrap();
+    let translated = report
+        .comparisons
+        .iter()
+        .find(|c| c.source.contains("translated") && c.reference.contains("original"))
+        .expect("translated comparison");
+    // Cross-language token comparison is deliberately limited in v0.1.0, but
+    // the shared table and loop structure must produce a visible signal.
+    assert!(
+        translated.containment > 0.25,
+        "containment={}",
+        translated.containment
+    );
+    assert!(
+        translated.literal_similarity > 0.5,
+        "literal={}",
+        translated.literal_similarity
+    );
+
+    let source_dir2 = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        workspace_root().join("fixtures/c-to-rust/independent.rs"),
+        source_dir2.path().join("independent.rs"),
+    )
+    .unwrap();
+    let mut req = request(source_dir2.path().to_path_buf());
+    req.require_contract = false;
+    req.reference = Some(reference_dir.path().to_path_buf());
+    req.cross_language = true;
+    let independent = run_compare(req, false).similarity.unwrap();
+    let independent_match = independent
+        .comparisons
+        .iter()
+        .find(|c| c.source.contains("independent"));
+    if let Some(m) = independent_match {
+        assert!(
+            m.containment < translated.containment,
+            "independent={} translated={}",
+            m.containment,
+            translated.containment
+        );
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+#[test]
+fn contract_weakening_needs_head_bound_owner_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers=[]\n").unwrap();
+    let contract =
+        std::fs::read_to_string(workspace_root().join("fixtures/project/strict.toml")).unwrap();
+    std::fs::write(root.join("license.contract.toml"), &contract).unwrap();
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", "."]);
+    git(
+        &root,
+        &[
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "user.name=Test",
+            "commit",
+            "-q",
+            "-m",
+            "base",
+        ],
+    );
+    let head = git(&root, &["rev-parse", "HEAD"]);
+
+    // Weaken: remove the denied GPL license.
+    let weakened = contract.replace("denied = [\"GPL-3.0-only\"]", "denied = []");
+    std::fs::write(root.join("license.contract.toml"), &weakened).unwrap();
+
+    let mut req = AnalysisRequest {
+        root: root.clone(),
+        base_ref: Some("HEAD".into()),
+        head: Some(head.clone()),
+        ..AnalysisRequest::default()
+    };
+    let outcome = run_contract_change(req.clone());
+    assert!(outcome
+        .report
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC061" && d.severity == Severity::Critical));
+
+    // Add an owner approval bound to HEAD and the candidate policy digest.
+    let candidate: license_contract::Contract =
+        license_contract::parse_contract(&weakened).unwrap();
+    let digest = license_contract::contract_digest(&candidate);
+    let approved = format!(
+        "{weakened}\n[[approvals]]\nid = \"AP-1\"\nsubject = \"license:GPL-3.0-only\"\nrepository = \"https://example.invalid/repo\"\ntarget_head = \"{head}\"\ncontract_digest = \"{digest}\"\napprover = \"owner\"\nrole = \"owner\"\nconditions = []\n"
+    );
+    std::fs::write(root.join("license.contract.toml"), approved).unwrap();
+    req.head = Some(head);
+    let outcome = run_contract_change(req);
+    assert!(!outcome
+        .report
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC061" && d.severity == Severity::Critical));
+    assert!(outcome.contract_diff.unwrap().approved_weakenings >= 1);
+}
+
+#[test]
+fn missing_contract_is_incomplete_not_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    let outcome = run_check(request(dir.path().to_path_buf()));
+    assert_eq!(
+        outcome.report.status,
+        license_core::diagnostic::AnalysisStatus::AnalysisIncomplete
+    );
+    assert!(outcome.report.diagnostics.iter().any(|d| d.id == "LIC060"));
+}
+
+#[test]
+fn empty_project_is_not_a_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("license.contract.toml"),
+        license_contract::contract_to_toml(&license_contract::default_contract()),
+    )
+    .unwrap();
+    let outcome = run_check(AnalysisRequest {
+        root: dir.path().to_path_buf(),
+        ..AnalysisRequest::default()
+    });
+    assert!(outcome
+        .report
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC070" && d.severity == Severity::Critical));
+}
+
+#[test]
+fn contract_path_traversal_is_rejected() {
+    let (_dir, root) = project_fixture();
+    let mut req = request(root);
+    req.contract_path = "../strict.toml".into();
+    let outcome = run_check(req);
+    assert!(outcome.report.diagnostics.iter().any(|d| d.id == "LIC060"));
+}
+
+#[test]
+fn adversarial_inputs_are_reported_not_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("adversarial");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::copy(
+        workspace_root().join("fixtures/licenses/MIT.txt"),
+        root.join("LICENSE"),
+    )
+    .unwrap();
+    std::fs::copy(
+        workspace_root().join("fixtures/project/strict.toml"),
+        root.join("license.contract.toml"),
+    )
+    .unwrap();
+    // Invalid TOML.
+    std::fs::write(root.join("Cargo.toml"), "this is not = [valid toml").unwrap();
+    // Invalid UTF-8 source.
+    std::fs::write(root.join("src/bad.rs"), [0xff, 0xfe, 0x00, 0x41]).unwrap();
+    // Oversized source (limit is lowered below).
+    std::fs::write(root.join("src/big.rs"), "x".repeat(4096)).unwrap();
+    // Binary asset.
+    std::fs::write(root.join("asset.bin"), [0u8, 1, 2, 3]).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.rs"), "fn secret() {}").unwrap();
+        symlink(outside.path().join("secret.rs"), root.join("src/link.rs")).unwrap();
+    }
+
+    let mut req = request(root);
+    req.max_file_bytes = 2048;
+    let outcome = run_scan(req);
+    let scan = outcome.scan.unwrap();
+    assert!(scan
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC011" && d.message.contains("Cargo.toml")));
+    assert!(scan
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC001" && d.message.contains("bad.rs")));
+    assert!(scan.diagnostics.iter().any(|d| d.id == "LIC081"));
+    assert!(scan
+        .scope
+        .skipped
+        .iter()
+        .any(|s| s.path.contains("big.rs") && s.reason.contains("too large")));
+    #[cfg(unix)]
+    assert!(scan
+        .scope
+        .skipped
+        .iter()
+        .any(|s| s.path.contains("link.rs") && s.reason.contains("symlink")));
+}

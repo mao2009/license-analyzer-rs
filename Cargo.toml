@@ -1,0 +1,37 @@
+[workspace]
+members = [
+    "crates/license-core",
+    "crates/license-contract",
+    "crates/license-analyzer",
+    "crates/license-cli",
+    "crates/license-mcp",
+]
+resolver = "2"
+exclude = ["fixtures"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT"
+repository = "https://github.com/mao2009/license-analyzer-rs"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+clap = { version = "4", features = ["derive"] }
+thiserror = "2"
+sha2 = "0.10"
+glob = "0.3"
+walkdir = "2"
+semver = "1"
+cargo_metadata = "0.18"
+spdx = "0.13"
+tempfile = "3"
+jsonschema = "0.18"
+
+license-core = { path = "crates/license-core" }
+license-contract = { path = "crates/license-contract" }
+license-analyzer = { path = "crates/license-analyzer" }
+license-mcp = { path = "crates/license-mcp" }

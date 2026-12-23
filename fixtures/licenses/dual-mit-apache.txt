@@ -1,0 +1,10 @@
+Dual licensed under MIT OR Apache-2.0.
+
+MIT License
+Copyright (c) 2026 Example
+Permission is hereby granted, free of charge, to any person obtaining a copy.
+THE SOFTWARE IS PROVIDED "AS IS".
+
+Apache License
+Version 2.0
+TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION

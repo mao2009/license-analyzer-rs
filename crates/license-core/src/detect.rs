@@ -1,0 +1,705 @@
+//! Deterministic license evidence detection.
+//!
+//! Detection is deliberately conservative: a text is only reported with a
+//! confidence level, never as a legal conclusion. Modified standard texts and
+//! custom terms are surfaced as candidates for human review.
+
+use crate::util::{ascii_lower, collapse_whitespace, line_of};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Confidence {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextMatch {
+    pub id: String,
+    pub confidence: Confidence,
+    /// Human readable signature names that matched.
+    pub signatures: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomTerm {
+    /// `COMMERCIAL_USE`, `REDISTRIBUTION`, `FIELD_OF_USE`, `AI_USE`,
+    /// `ADDITIONAL_CONDITION`.
+    pub category: String,
+    pub phrase: String,
+    pub line: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextAnalysis {
+    pub matches: Vec<TextMatch>,
+    pub custom_terms: Vec<CustomTerm>,
+    pub is_empty: bool,
+    pub normalized_chars: usize,
+    /// True when a standard license signature is present together with
+    /// phrases that suggest the standard text was modified or extended.
+    pub modified_standard_text: bool,
+    pub notes: Vec<String>,
+}
+
+impl TextAnalysis {
+    pub fn ids(&self) -> Vec<String> {
+        self.matches.iter().map(|m| m.id.clone()).collect()
+    }
+
+    pub fn best_confidence(&self) -> Option<Confidence> {
+        self.matches.iter().map(|m| m.confidence).max()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeaderDeclaration {
+    /// The expression exactly as written after the colon.
+    pub expression: String,
+    pub line: u32,
+    pub raw: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CargoLicenseDeclaration {
+    pub license: Option<String>,
+    pub license_file: Option<String>,
+    /// `package` or `workspace.package`.
+    pub source: String,
+    pub manifest: String,
+    /// True for `license.workspace = true` style inheritance.
+    #[serde(default)]
+    pub inherited: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LicenseFileKind {
+    License,
+    Copying,
+    Notice,
+    Unlicense,
+    Copyright,
+}
+
+/// Classify a file name as a license/notice carrier.
+pub fn license_file_kind(file_name: &str) -> Option<LicenseFileKind> {
+    let upper = file_name.to_ascii_uppercase();
+    let lower = file_name.to_ascii_lowercase();
+    // Configuration files such as `license.contract.toml` are not license
+    // carriers even though their name starts with "license".
+    if lower.ends_with(".toml")
+        || lower.ends_with(".json")
+        || lower.ends_with(".yaml")
+        || lower.ends_with(".yml")
+        || [
+            "contract", "notes", "audit", "policy", "template", "header", "report",
+        ]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
+        return None;
+    }
+    if upper.starts_with("UNLICENSE") {
+        Some(LicenseFileKind::Unlicense)
+    } else if upper.starts_with("LICENSE") || upper.starts_with("LICENCE") {
+        Some(LicenseFileKind::License)
+    } else if upper.starts_with("COPYING") {
+        Some(LicenseFileKind::Copying)
+    } else if upper.starts_with("NOTICE") {
+        Some(LicenseFileKind::Notice)
+    } else if upper.starts_with("COPYRIGHT") {
+        Some(LicenseFileKind::Copyright)
+    } else {
+        None
+    }
+}
+
+struct Profile {
+    id: &'static str,
+    /// Minimum normalized length for a high-confidence full-text match.
+    min_chars: usize,
+    required: &'static [&'static str],
+    /// At least one of these distinguishes the variant (e.g. BSD-3 vs BSD-2).
+    any: &'static [&'static str],
+    /// If any of these appear, the text is not a clean standard license.
+    modified_markers: &'static [&'static str],
+}
+
+const PROFILES: &[Profile] = &[
+    Profile {
+        id: "MIT",
+        min_chars: 700,
+        required: &[
+            "permission is hereby granted free of charge",
+            "the software is provided as is",
+        ],
+        any: &[],
+        modified_markers: &[
+            "shall not be used for commercial",
+            "commercial use is prohibited",
+            "may not be redistributed",
+            "redistribution is prohibited",
+            "provided that you",
+        ],
+    },
+    Profile {
+        id: "Apache-2.0",
+        min_chars: 4000,
+        required: &[
+            "apache license version 2 0",
+            "terms and conditions for use reproduction and distribution",
+        ],
+        any: &[],
+        modified_markers: &[
+            "additional restrictions",
+            "shall not be used for commercial",
+            "commercial use is prohibited",
+        ],
+    },
+    Profile {
+        id: "BSD-3-Clause",
+        min_chars: 800,
+        required: &["redistribution and use in source and binary forms"],
+        any: &["neither the name"],
+        modified_markers: &[
+            "shall not be used for commercial",
+            "commercial use is prohibited",
+            "may not be redistributed",
+        ],
+    },
+    Profile {
+        id: "BSD-2-Clause",
+        min_chars: 700,
+        required: &["redistribution and use in source and binary forms"],
+        any: &[],
+        modified_markers: &[
+            "shall not be used for commercial",
+            "commercial use is prohibited",
+            "may not be redistributed",
+        ],
+    },
+    Profile {
+        id: "ISC",
+        min_chars: 400,
+        required: &[
+            "permission to use copy modify and or distribute this software for any purpose with or without fee",
+        ],
+        any: &[],
+        modified_markers: &[
+            "shall not be used for commercial",
+            "commercial use is prohibited",
+        ],
+    },
+    Profile {
+        id: "Zlib",
+        min_chars: 400,
+        required: &[
+            "this software is provided as is without any express or implied warranty",
+            "altered source versions must be plainly marked",
+        ],
+        any: &[],
+        modified_markers: &[],
+    },
+    Profile {
+        id: "MPL-2.0",
+        min_chars: 6000,
+        required: &["mozilla public license version 2 0"],
+        any: &[],
+        modified_markers: &["additional restrictions"],
+    },
+    Profile {
+        id: "AGPL-3.0-only",
+        min_chars: 8000,
+        required: &["gnu affero general public license version 3"],
+        any: &[],
+        modified_markers: &[],
+    },
+    Profile {
+        id: "LGPL-3.0-only",
+        min_chars: 5000,
+        required: &["gnu lesser general public license version 3"],
+        any: &[],
+        modified_markers: &[],
+    },
+    Profile {
+        id: "LGPL-2.1-only",
+        min_chars: 5000,
+        required: &["gnu lesser general public license version 2 1"],
+        any: &[],
+        modified_markers: &[],
+    },
+    Profile {
+        id: "GPL-3.0-only",
+        min_chars: 8000,
+        required: &["gnu general public license version 3"],
+        any: &[],
+        modified_markers: &[],
+    },
+    Profile {
+        id: "GPL-2.0-only",
+        min_chars: 7000,
+        required: &["gnu general public license version 2"],
+        any: &[],
+        modified_markers: &[],
+    },
+    Profile {
+        id: "Unlicense",
+        min_chars: 400,
+        required: &[
+            "this is free and unencumbered software released into the public domain",
+        ],
+        any: &[],
+        modified_markers: &[],
+    },
+    Profile {
+        id: "CC0-1.0",
+        min_chars: 4000,
+        required: &["cc0 1 0 universal"],
+        any: &[],
+        modified_markers: &[],
+    },
+];
+
+const CUSTOM_TERM_RULES: &[(&str, &[&str])] = &[
+    (
+        "COMMERCIAL_USE",
+        &[
+            "non-commercial",
+            "noncommercial",
+            "not for commercial",
+            "commercial use is prohibited",
+            "may not be used for commercial",
+            "shall not be used for commercial",
+            "no commercial use",
+        ],
+    ),
+    (
+        "REDISTRIBUTION",
+        &[
+            "may not be redistributed",
+            "redistribution is prohibited",
+            "no redistribution",
+            "shall not redistribute",
+        ],
+    ),
+    (
+        "FIELD_OF_USE",
+        &["field of use", "only for use in", "solely for"],
+    ),
+    (
+        "AI_USE",
+        &[
+            "artificial intelligence",
+            "machine learning",
+            "ai training",
+            "used to train",
+            "train any model",
+        ],
+    ),
+    (
+        "ADDITIONAL_CONDITION",
+        &[
+            "additional condition",
+            "on the condition that",
+            "provided that you",
+            "you must also",
+            "as an additional term",
+        ],
+    ),
+];
+
+/// Analyze a license text. This is a heuristic classifier over normalized
+/// text; it does not understand legal meaning.
+pub fn classify_license_text(text: &str) -> TextAnalysis {
+    let normalized = normalize_license_text(text);
+    let mut analysis = TextAnalysis {
+        normalized_chars: normalized.len(),
+        is_empty: normalized.is_empty(),
+        ..TextAnalysis::default()
+    };
+    if normalized.is_empty() {
+        return analysis;
+    }
+
+    for profile in PROFILES {
+        let required_hits: Vec<&str> = profile
+            .required
+            .iter()
+            .copied()
+            .filter(|p| normalized.contains(p))
+            .collect();
+        if required_hits.len() != profile.required.len() {
+            continue;
+        }
+        if !profile.any.is_empty() && !profile.any.iter().any(|p| normalized.contains(p)) {
+            continue;
+        }
+        // BSD-2-Clause must not claim a BSD-3 text.
+        if profile.id == "BSD-2-Clause" && normalized.contains("neither the name") {
+            continue;
+        }
+        let modified = profile
+            .modified_markers
+            .iter()
+            .any(|m| normalized.contains(m));
+        let short = normalized.len() < profile.min_chars;
+        let signatures: Vec<String> = required_hits.iter().map(|s| s.to_string()).collect();
+        analysis.matches.push(TextMatch {
+            id: profile.id.to_string(),
+            confidence: if modified || short {
+                Confidence::Medium
+            } else {
+                Confidence::High
+            },
+            signatures,
+        });
+        if short {
+            analysis.notes.push(format!(
+                "{} signature matched but the text is shorter than a complete license; treated as a notice",
+                profile.id
+            ));
+        }
+        if modified {
+            analysis.modified_standard_text = true;
+            analysis.notes.push(format!(
+                "text matches the {} signature but contains additional restrictive wording",
+                profile.id
+            ));
+        }
+    }
+
+    for (category, phrases) in CUSTOM_TERM_RULES {
+        for phrase in *phrases {
+            if normalized.contains(phrase) {
+                let line = find_phrase_line(text, phrase);
+                analysis.custom_terms.push(CustomTerm {
+                    category: category.to_string(),
+                    phrase: phrase.to_string(),
+                    line,
+                });
+            }
+        }
+    }
+
+    if analysis.matches.is_empty() {
+        analysis.notes.push(
+            "no known SPDX license signature matched; the license text is unknown or heavily modified"
+                .to_string(),
+        );
+    }
+    analysis
+}
+
+fn normalize_license_text(text: &str) -> String {
+    let mut replaced = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '“' | '”' | '„' | '「' | '」' => replaced.push('"'),
+            '‘' | '’' => replaced.push('\''),
+            '–' | '—' => replaced.push('-'),
+            _ => replaced.push(ch),
+        }
+    }
+    let lower = ascii_lower(&replaced);
+    let mut out = String::with_capacity(lower.len());
+    for ch in lower.chars() {
+        if ch.is_alphanumeric() {
+            out.push(ch);
+        } else if !out.ends_with(' ') {
+            // Whitespace and punctuation both collapse to a single space.
+            out.push(' ');
+        }
+    }
+    collapse_whitespace(&out)
+}
+
+fn find_phrase_line(text: &str, phrase: &str) -> Option<u32> {
+    for (idx, line) in text.lines().enumerate() {
+        let normalized = normalize_license_text(line);
+        if normalized.contains(phrase) {
+            return Some(idx as u32 + 1);
+        }
+    }
+    None
+}
+
+/// Extract `SPDX-License-Identifier:` / `SPDX-License-Expression:` headers from
+/// a source file or license file.
+pub fn find_spdx_headers(text: &str) -> Vec<HeaderDeclaration> {
+    let mut out = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        let lower = ascii_lower(line);
+        for marker in ["spdx-license-identifier:", "spdx-license-expression:"] {
+            if let Some(pos) = lower.find(marker) {
+                let raw_after = &line[pos + marker.len()..];
+                // Strip common comment terminators.
+                let expression = raw_after
+                    .trim()
+                    .trim_end_matches("*/")
+                    .trim_end_matches("-->")
+                    .trim()
+                    .to_string();
+                if !expression.is_empty() {
+                    out.push(HeaderDeclaration {
+                        expression,
+                        line: idx as u32 + 1,
+                        raw: line.trim().to_string(),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Extract license declarations from a Cargo manifest value.
+pub fn cargo_license_declarations(
+    manifest: &str,
+    value: &toml::Value,
+) -> Vec<CargoLicenseDeclaration> {
+    let mut out = Vec::new();
+    let mut read = |table: Option<&toml::Value>, source: &str| {
+        if let Some(table) = table {
+            let license_value = table.get("license");
+            let inherited = license_value
+                .and_then(|v| v.get("workspace"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let license = license_value
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let license_file = table
+                .get("license-file")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            if license.is_some() || license_file.is_some() {
+                out.push(CargoLicenseDeclaration {
+                    license,
+                    license_file,
+                    source: source.to_string(),
+                    manifest: manifest.to_string(),
+                    inherited,
+                });
+            }
+        }
+    };
+    read(value.get("package"), "package");
+    read(
+        value.get("workspace").and_then(|w| w.get("package")),
+        "workspace.package",
+    );
+    out
+}
+
+/// Lines of a text that look like a copyright notice.
+pub fn copyright_lines(text: &str) -> Vec<(u32, String)> {
+    let mut out = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        let lower = ascii_lower(line);
+        if lower.contains("copyright") || lower.contains("(c)") || lower.contains("©") {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && trimmed.len() < 400 {
+                out.push((idx as u32 + 1, trimmed.to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// Detect a well-known rare marker used to distinguish a full standard text
+/// from a short header. Returns the identifier when the marker is unique.
+pub fn distinctive_marker(text: &str) -> Option<&'static str> {
+    let normalized = normalize_license_text(text);
+    if normalized.contains("apache license version 2 0") {
+        Some("Apache-2.0")
+    } else if normalized.contains("mozilla public license version 2 0") {
+        Some("MPL-2.0")
+    } else if normalized.contains("gnu affero general public license version 3") {
+        Some("AGPL-3.0-only")
+    } else if normalized.contains("gnu lesser general public license version 3") {
+        Some("LGPL-3.0-only")
+    } else if normalized.contains("gnu lesser general public license version 2 1") {
+        Some("LGPL-2.1-only")
+    } else if normalized.contains("gnu general public license version 3") {
+        Some("GPL-3.0-only")
+    } else if normalized.contains("gnu general public license version 2") {
+        Some("GPL-2.0-only")
+    } else {
+        None
+    }
+}
+
+/// Whether a text contains a standard-license header sentence but is not the
+/// full text (useful to avoid claiming a LICENSE file is a complete license).
+pub fn looks_like_short_notice(text: &str) -> bool {
+    let normalized = normalize_license_text(text);
+    normalized.len() < 400
+        && (normalized.contains("licensed under")
+            || normalized.contains("spdx license identifier")
+            || normalized.contains("all rights reserved"))
+}
+
+/// Convenience for source headers: find the first SPDX expression in a text.
+pub fn first_spdx_header(text: &str) -> Option<HeaderDeclaration> {
+    let headers = find_spdx_headers(text);
+    headers.into_iter().next()
+}
+
+/// Number of lines in a text, saturating.
+pub fn line_count(text: &str) -> u32 {
+    text.lines().count().min(u32::MAX as usize) as u32
+}
+
+/// Helper used by diagnostics: locate an SPDX id in the original text.
+pub fn line_of_id(text: &str, id: &str) -> Option<u32> {
+    line_of(text, id)
+}
+
+/// Source file extensions considered text-bearing source for header scanning.
+pub fn is_source_extension(ext: &str) -> bool {
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "rs" | "c"
+            | "h"
+            | "cc"
+            | "cpp"
+            | "cxx"
+            | "hpp"
+            | "hh"
+            | "js"
+            | "mjs"
+            | "cjs"
+            | "ts"
+            | "tsx"
+            | "jsx"
+            | "py"
+            | "go"
+            | "java"
+            | "kt"
+            | "kts"
+            | "swift"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "rb"
+            | "php"
+            | "cs"
+            | "fs"
+            | "lua"
+            | "pl"
+            | "pm"
+            | "asm"
+            | "s"
+            | "inc"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIT_TEXT: &str = "MIT License\n\nCopyright (c) 2026 Example\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software...\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND.";
+
+    const BSD3_TEXT: &str = "Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:\n\nNeither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software.";
+
+    const APACHE_TEXT: &str = "Apache License\nVersion 2.0, January 2004\n\nTERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION";
+
+    #[test]
+    fn identifies_mit() {
+        let a = classify_license_text(MIT_TEXT);
+        assert!(a.ids().contains(&"MIT".to_string()));
+        assert_eq!(a.best_confidence(), Some(Confidence::Medium)); // short test text is a notice, not a full license
+    }
+
+    #[test]
+    fn distinguishes_bsd_variants() {
+        assert!(classify_license_text(BSD3_TEXT)
+            .ids()
+            .contains(&"BSD-3-Clause".to_string()));
+        assert!(!classify_license_text(BSD3_TEXT)
+            .ids()
+            .contains(&"BSD-2-Clause".to_string()));
+    }
+
+    #[test]
+    fn identifies_apache_and_gnu_variants() {
+        assert!(classify_license_text(APACHE_TEXT)
+            .ids()
+            .contains(&"Apache-2.0".to_string()));
+        let gpl3 = "GNU AFFERO GENERAL PUBLIC LICENSE Version 3";
+        assert_eq!(classify_license_text(gpl3).ids(), vec!["AGPL-3.0-only"]);
+        let lgpl3 = "GNU LESSER GENERAL PUBLIC LICENSE Version 3";
+        assert_eq!(classify_license_text(lgpl3).ids(), vec!["LGPL-3.0-only"]);
+    }
+
+    #[test]
+    fn flags_custom_commercial_terms() {
+        let text =
+            format!("{MIT_TEXT}\n\nThis software shall not be used for commercial purposes.");
+        let a = classify_license_text(&text);
+        assert!(!a.custom_terms.is_empty());
+        assert!(a
+            .custom_terms
+            .iter()
+            .any(|t| t.category == "COMMERCIAL_USE"));
+        assert!(a.modified_standard_text);
+    }
+
+    #[test]
+    fn unknown_text_is_not_identified() {
+        let a = classify_license_text("All rights reserved. Do whatever you want.");
+        assert!(a.matches.is_empty());
+        assert!(!a.is_empty);
+    }
+
+    #[test]
+    fn empty_text() {
+        assert!(classify_license_text("   \n\t").is_empty);
+    }
+
+    #[test]
+    fn file_name_classification() {
+        assert_eq!(license_file_kind("LICENSE"), Some(LicenseFileKind::License));
+        assert_eq!(
+            license_file_kind("license-mit.txt"),
+            Some(LicenseFileKind::License)
+        );
+        assert_eq!(license_file_kind("COPYING"), Some(LicenseFileKind::Copying));
+        assert_eq!(license_file_kind("NOTICE"), Some(LicenseFileKind::Notice));
+        assert_eq!(license_file_kind("README.md"), None);
+        assert_eq!(license_file_kind("license.contract.toml"), None);
+        assert_eq!(license_file_kind("LICENSE-NOTES.md"), None);
+        assert_eq!(license_file_kind("docs/license-audit.md"), None);
+    }
+
+    #[test]
+    fn spdx_headers() {
+        let h = find_spdx_headers("// SPDX-License-Identifier: MIT OR Apache-2.0\n");
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].expression, "MIT OR Apache-2.0");
+        assert_eq!(h[0].line, 1);
+        let h = find_spdx_headers("/* SPDX-License-Identifier: GPL-3.0-only */");
+        assert_eq!(h[0].expression, "GPL-3.0-only");
+    }
+
+    #[test]
+    fn cargo_declarations() {
+        let v: toml::Value = toml::from_str(
+            "[package]\nname='x'\nlicense='MIT OR Apache-2.0'\nlicense-file='LICENSE'\n",
+        )
+        .unwrap();
+        let d = cargo_license_declarations("Cargo.toml", &v);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].license.as_deref(), Some("MIT OR Apache-2.0"));
+        assert_eq!(d[0].license_file.as_deref(), Some("LICENSE"));
+    }
+
+    #[test]
+    fn copyright_detection() {
+        let lines = copyright_lines("Copyright 2020 A\n// (c) B\nno\n");
+        assert_eq!(lines.len(), 2);
+    }
+}
