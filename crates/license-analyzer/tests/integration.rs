@@ -66,6 +66,12 @@ fn dependency_policy_denies_gpl() {
         .iter()
         .any(|p| p.name == "gpl-dep" && p.direct));
     assert!(deps.packages.iter().any(|p| p.name == "mit-dep"));
+    assert!(
+        deps.diagnostics
+            .iter()
+            .all(|d| d.fingerprint.starts_with("sha256:")),
+        "detail diagnostics carry fingerprints too"
+    );
     assert!(outcome
         .report
         .diagnostics
@@ -932,4 +938,109 @@ require_dependency_analysis = false
     assert!(!find("LIC030", "src/d.rs"));
     assert!(!find("LIC032", "src/d.rs"));
     assert!(!find("LIC031", "src/d.rs"));
+}
+
+#[test]
+fn license_carriers_are_text_documents_and_structured_license_info_is_parsed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("scripts")).unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"carrier-demo\"\nversion = \"0.1.0\"\nlicense-file = \"COPYRIGHT-CUSTOM\"\n",
+    )
+    .unwrap();
+    // An explicit license-file is authoritative even without a conventional name.
+    std::fs::write(
+        root.join("COPYRIGHT-CUSTOM"),
+        "MIT License\n\nCopyright (c) 2026 Example\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n",
+    )
+    .unwrap();
+    // Structured license metadata is a carrier and its expression is extracted.
+    std::fs::write(
+        root.join("LICENSE.json"),
+        r#"{"spdxVersion":"SPDX-2.3","licenseConcluded":"Apache-2.0"}"#,
+    )
+    .unwrap();
+    // A program whose name mentions "license" is not a carrier.
+    std::fs::write(
+        root.join("scripts/license-analyze.sh"),
+        "#!/bin/sh\necho license\n",
+    )
+    .unwrap();
+    // A sub-crate may reference a license file with `..`; it still names a
+    // file inside the tree and must be treated as authoritative.
+    std::fs::create_dir_all(root.join("crates/inner/src")).unwrap();
+    std::fs::write(
+        root.join("crates/inner/Cargo.toml"),
+        "[package]\nname = \"inner\"\nversion = \"0.1.0\"\nlicense-file = \"../../SUB-LICENSE\"\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("crates/inner/src/lib.rs"), "pub fn y() {}\n").unwrap();
+    std::fs::write(
+        root.join("SUB-LICENSE"),
+        "MIT License\n\nCopyright (c) 2026 Example\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("src/lib.rs"), "pub fn x() {}\n").unwrap();
+    // Build output is not source, wherever the target directory lives.
+    std::fs::create_dir_all(root.join("fuzz/target/release")).unwrap();
+    std::fs::write(
+        root.join("fuzz/target/release/blob.rlib"),
+        [0u8, 159, 146, 150],
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("scripts/__pycache__")).unwrap();
+    std::fs::write(
+        root.join("scripts/__pycache__/gate.pyc"),
+        [0u8, 159, 146, 150],
+    )
+    .unwrap();
+
+    let mut req = request(root);
+    req.contract_path = "missing.toml".into();
+    req.require_contract = false;
+    let outcome = run_scan(req);
+    let scan = outcome.scan.unwrap();
+    assert!(
+        scan.license_files.iter().any(|f| f.path == "SUB-LICENSE"),
+        "a license-file with `..` must resolve inside the tree"
+    );
+    assert!(
+        scan.license_files
+            .iter()
+            .any(|f| f.path == "COPYRIGHT-CUSTOM"),
+        "an explicit license-file must be analyzed: {:?}",
+        scan.license_files
+            .iter()
+            .map(|f| &f.path)
+            .collect::<Vec<_>>()
+    );
+    let structured = scan
+        .license_files
+        .iter()
+        .find(|f| f.path == "LICENSE.json")
+        .expect("structured license document");
+    assert!(structured
+        .header_expressions
+        .iter()
+        .any(|e| e == "Apache-2.0"));
+    assert!(!scan
+        .unknown_license_files
+        .contains(&"LICENSE.json".to_string()));
+    assert!(!scan
+        .license_files
+        .iter()
+        .any(|f| f.path == "scripts/license-analyze.sh"));
+    assert!(!outcome.report.diagnostics.iter().any(|d| d
+        .location
+        .path
+        .as_deref()
+        .map(|p| p == "scripts/license-analyze.sh")
+        .unwrap_or(false)));
+    assert!(!scan
+        .binary_assets
+        .iter()
+        .any(|p| p.starts_with("fuzz/target/") || p.starts_with("scripts/__pycache__/")));
 }

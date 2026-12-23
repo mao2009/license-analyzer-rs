@@ -32,6 +32,45 @@ Format follows Keep a Changelog; versions use Semantic Versioning.
 - Documentation: quick start, CLI, MCP, contract, diagnostics, provenance, threat
   model, architecture, supported licenses, limitations.
 
+### Round 20: fingerprint identity and canonical encoding (R19D-CR01/CR03/CR04)
+
+- Diagnostic fingerprints use encoding version 2: a domain-separated,
+  length-prefixed, platform-independent encoding. Separator characters, NUL,
+  newlines, empty strings, Unicode and array boundaries cannot be confused.
+  `analysis.fingerprint_version` records the version; the legacy
+  separator-based value is kept only for compatibility investigation.
+- Diagnostics now expose a logical `identity` (rule, file/subject, detected
+  value) separately from the content `fingerprint`. Line moves keep the
+  identity and change the fingerprint, so an approval is never carried over.
+  Evidence and references are treated as unordered sets; ordered prose is not.
+- The report schema requires `identity`, `fingerprint` and
+  `analysis.fingerprint_version`. `SCHEMA_VERSION` stays "1": the project is
+  unreleased, the fields are additive to deserialization, and consumers pin
+  the exact tool build; the decision is recorded in docs/cli.md.
+
+### Corrected in the fourth review round (LA17-01..LA17-02, issue #4)
+
+- Build provenance is no longer stale: `build.rs` declares the git HEAD, index,
+  packed refs and branch file as rebuild inputs, so a rebuild after a commit or
+  checkout embeds the new commit without `cargo clean`. Git information is used
+  only when the enclosing repository is this project; a distributed source tree
+  or a copy vendored into another repository reports `unknown`.
+  `scripts/verify-build-provenance.sh` reproduces the scenarios (symbolic and
+  detached HEAD, packed refs, linked worktree, dirty/untracked, no git, foreign
+  repository, consecutive builds).
+- License carriers are text documents: programs such as `license-analyze.sh`
+  are not carriers, while structured license documents (`LICENSE.json`,
+  `NOTICE.yaml`, SPDX JSON) are parsed for license identifiers instead of being
+  reported as unknown text. An explicit manifest `license-file` is honored even
+  when the file name is unconventional.
+- `load_ledger` keeps error classes distinct: a missing ledger is `NotFound`, a
+  traversal is `Escape`, an unreadable file keeps `PermissionDenied`/`Io` instead
+  of being reported as a path escape.
+- Every report now carries `analysis` (analysis kind, repository, source HEAD
+  and prefix, configuration digest, tool build, deterministic session digest)
+  and every diagnostic carries a stable content `fingerprint` for baselines and
+  approval invalidation.
+
 ### Corrected in the third review round (R2-01..R2-06)
 
 - Bootstrap approval is bound to the full candidate HEAD SHA; the old boolean

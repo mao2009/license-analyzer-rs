@@ -322,6 +322,17 @@ pub fn audit_packages(
                     })
                     .cloned()
                     .collect();
+                // An explicit manifest `license-file` is authoritative even
+                // when its name is not conventional.
+                let mut license_files = license_files;
+                if let Some(declared) = &package.license_file {
+                    let declared = basename(declared.as_str());
+                    for file in &files {
+                        if basename(file) == declared && !license_files.contains(file) {
+                            license_files.push(file.clone());
+                        }
+                    }
+                }
                 let notice_files: Vec<String> = files
                     .iter()
                     .filter(|f| {

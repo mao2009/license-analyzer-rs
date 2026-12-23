@@ -102,8 +102,21 @@ Runs the read-only MCP server over stdio. Nothing else is written to stdout.
 - Logs, warnings and failures go to stderr.
 - Diagnostics have stable ids (`LIC###`) documented in [diagnostics.md](diagnostics.md).
 - Reports include `analysis_scope` (included, excluded with reasons, skipped,
-  unsupported) and `evidence` (HEAD, worktree state, contract digest, input digest,
-  tool versions, execution failures).
+  unsupported), `analysis` (command kind, repository, source HEAD and prefix,
+  configuration digest, tool build and a deterministic session digest) and
+  `evidence` (HEAD, worktree state, contract digest, input digest, tool versions,
+  execution failures). Every diagnostic carries a logical `identity` and a
+  content `fingerprint` (`sha256:...`, encoding version 2: length-prefixed,
+  domain-separated, platform independent); a baseline or approval bound to the
+  fingerprint is invalidated when the finding changes. `analysis.fingerprint_version`
+  records the encoding version.
+- `license-analyzer --version` prints the version together with the git commit,
+  dirty flag and build profile embedded at build time. A source tree without its
+  own git repository reports `unknown` rather than borrowing an enclosing
+  repository's HEAD. The dirty flag is sampled at build time; tracked and
+  untracked worktree changes are regression-tested, but a stale value cannot
+  be excluded in every case, so a consumer that needs certainty should pin the
+  binary SHA-256.
 
 ## Exit codes
 
@@ -115,3 +128,23 @@ Runs the read-only MCP server over stdio. Nothing else is written to stdout.
 
 A run that analyzed nothing, or whose dependency resolution failed, is never exit 0
 in strict mode, and its report status is `ANALYSIS_INCOMPLETE`.
+
+## Schema and fingerprint versions
+
+- The report `schema_version` stays `"1"`. The round-20 additions
+  (`analysis.fingerprint_version`, diagnostic `identity`, required
+  `fingerprint`) are additive for deserialization and the project is
+  unreleased. The consumer (the RePlay3DO license gate) pins the exact tool
+  commit and binary SHA-256, so an old report can never be mistaken for a new
+  one. A future incompatible change bumps the version.
+- `analysis.fingerprint_version` is `2`: domain-separated, length-prefixed,
+  platform-independent encoding of the finding identity and content.
+  Fingerprint version 1 (separator based) is kept only as
+  `Diagnostic::legacy_fingerprint_v1` for compatibility investigation.
+- Migration policy: a baseline or approval record written for another schema
+  or fingerprint version is migration *input* only. Its approvals are never
+  carried over automatically; an Owner must approve the new record
+  explicitly.
+- Unknown fields in a contract or provenance document are rejected
+  (`deny_unknown_fields`). Unknown enum values in a report are a format error
+  for the gate, never a non-blocking finding.

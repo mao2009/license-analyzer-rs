@@ -1,0 +1,43 @@
+[package]
+name = "license-analyzer-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+license-core = { path = "../crates/license-core" }
+license-contract = { path = "../crates/license-contract" }
+
+[[bin]]
+name = "diagnostic_fingerprint"
+path = "fuzz_targets/diagnostic_fingerprint.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "structured_license_document"
+path = "fuzz_targets/structured_license_document.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "provenance_parse"
+path = "fuzz_targets/provenance_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "contract_parse"
+path = "fuzz_targets/contract_parse.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

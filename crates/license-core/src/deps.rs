@@ -524,6 +524,21 @@ pub fn analyze_dependencies(root: &SafeRoot, options: &DependencyOptions) -> Dep
     for p in &packages {
         if p.license.is_none() && p.license_file.is_none() {
             without_license += 1;
+            // The origin must be stable across checkouts: an absolute local
+            // path would change the diagnostic fingerprint on every machine
+            // and invalidate an approval that is still about the same package.
+            let origin = match &p.source {
+                Some(source) => source.clone(),
+                None => match std::path::Path::new(&p.manifest_path).strip_prefix(root.root()) {
+                    Ok(relative) => format!(
+                        "path:{}",
+                        crate::util::normalize_rel_path(&relative.to_string_lossy())
+                    ),
+                    // A path dependency outside the analyzed root has no
+                    // stable root-relative identity.
+                    Err(_) => "path:external".to_string(),
+                },
+            };
             diagnostics.push(
                 Diagnostic::new(
                     "LIC024",
@@ -538,6 +553,9 @@ pub fn analyze_dependencies(root: &SafeRoot, options: &DependencyOptions) -> Dep
                 })
                 .detected(p.id.clone())
                 .rationale("A missing license field does not prove there is no license, but it cannot be verified from metadata.")
+                .evidence(format!("package:{}@{}", p.name, p.version))
+                .evidence(format!("origin:{origin}"))
+                .evidence("license-expression:none")
                 .unverified("license of this package")
                 .suggestion("inspect the package manifest/license files and record the result"),
             );
