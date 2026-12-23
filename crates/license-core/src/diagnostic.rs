@@ -9,6 +9,17 @@ use serde::{Deserialize, Serialize};
 pub const SCHEMA_VERSION: &str = "1";
 pub const TOOL_NAME: &str = "license-analyzer";
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Human-readable build stamp: version, commit, dirty flag and profile.
+///
+/// It contains no timestamp, so it is reproducible for a given tree.
+pub fn build_stamp() -> String {
+    format!(
+        "{TOOL_VERSION} (commit {}, dirty {}, profile {})",
+        option_env!("LICENSE_ANALYZER_GIT_COMMIT").unwrap_or("unknown"),
+        option_env!("LICENSE_ANALYZER_GIT_DIRTY").unwrap_or("unknown"),
+        option_env!("LICENSE_ANALYZER_BUILD_PROFILE").unwrap_or("unknown"),
+    )
+}
 
 /// Severity of a diagnostic. Severity is never silently lowered: contract
 /// change detection treats a downgrade as a weakening.

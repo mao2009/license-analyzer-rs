@@ -157,9 +157,11 @@ pub fn parse_ledger(text: &str) -> Result<ProvenanceLedger, ProvenanceError> {
 }
 
 pub fn load_ledger(root: &SafeRoot, rel: &str) -> Result<ProvenanceLedger, ProvenanceError> {
-    let path = root
-        .resolve(rel)
-        .map_err(|_| ProvenanceError::Escape(rel.to_string()))?;
+    let path = root.resolve(rel).map_err(|e| match e {
+        // A missing ledger is a missing input, not a traversal attempt.
+        crate::fsutil::PathError::NotFound(p) => ProvenanceError::NotFound(p),
+        other => ProvenanceError::Escape(other.to_string()),
+    })?;
     if !path.exists() {
         return Err(ProvenanceError::NotFound(rel.to_string()));
     }
@@ -542,6 +544,23 @@ commit = "abc123"
             parse_ledger(&bad),
             Err(ProvenanceError::SchemaVersion(_))
         ));
+    }
+
+    #[test]
+    fn missing_ledger_is_reported_as_not_found() {
+        let (_dir, root) = root();
+        let err = load_ledger(&root, "provenance.toml").unwrap_err();
+        assert!(
+            matches!(err, ProvenanceError::NotFound(_)),
+            "a missing ledger is not a traversal: {err}"
+        );
+    }
+
+    #[test]
+    fn traversal_ledger_is_reported_as_escape() {
+        let (_dir, root) = root();
+        let err = load_ledger(&root, "../provenance.toml").unwrap_err();
+        assert!(matches!(err, ProvenanceError::Escape(_)), "{err}");
     }
 
     #[test]
