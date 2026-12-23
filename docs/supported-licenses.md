@@ -22,6 +22,12 @@ confidence level and never claims a legal conclusion.
 | Unlicense | Public-domain dedication. |
 | CC0-1.0 | Creative Commons CC0 1.0. |
 
+Confidence meanings: `HIGH` means the signature matched, the text is at least the
+minimum length expected for that license, and no variant marker was found. It does
+**not** mean byte-exact equality with the official text. `MEDIUM` means a short notice
+or a modified standard text. `LOW` means a variant marker downgraded the match; it is a
+candidate only and never satisfies a declaration.
+
 Short notices (e.g. one GPL header line) are deliberately reported at medium
 confidence and are not treated as the complete license text. Unknown text is
 reported as unknown, never guessed.

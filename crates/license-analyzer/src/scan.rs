@@ -352,7 +352,34 @@ pub fn scan_project(root: &SafeRoot, contract: &Contract, options: &ScanOptions)
                             | LicenseFileKind::Copying
                             | LicenseFileKind::Unlicense
                     );
-                    if requires_identification && analysis.matches.is_empty() {
+                    if requires_identification
+                        && !analysis.matches.is_empty()
+                        && analysis
+                            .matches
+                            .iter()
+                            .all(|m| m.confidence == Confidence::Low)
+                    {
+                        result.unknown_license_files.push(rel.clone());
+                        result.diagnostics.push(
+                            Diagnostic::new(
+                                "LIC010",
+                                Severity::Major,
+                                "Unconfirmed license text",
+                                format!(
+                                    "{rel} matched only low-confidence variants ({})",
+                                    analysis.ids().join(", ")
+                                ),
+                            )
+                            .at(Location::file(rel))
+                            .disposition(Disposition::MergeBlocker)
+                            .detected(analysis.ids().join(", "))
+                            .rationale(
+                                "Variant markers or missing text make this a candidate, not a determination. It is not treated as the matched license.",
+                            )
+                            .unverified("actual license terms")
+                            .suggestion("review the text manually and record the result as a LicenseRef if needed"),
+                        );
+                    } else if requires_identification && analysis.matches.is_empty() {
                         result.unknown_license_files.push(rel.clone());
                         result.diagnostics.push(
                             Diagnostic::new(
@@ -747,8 +774,19 @@ pub fn scan_project(root: &SafeRoot, contract: &Contract, options: &ScanOptions)
         result.scope_unsupported_note();
     }
 
-    // Declared expressions vs detected license texts.
+    // Declared expressions vs detected license texts. Low-confidence matches
+    // are candidates only and never satisfy a declaration.
     let detected = result.detected_license_ids();
+    let detected_confirmed: BTreeSet<String> = result
+        .license_files
+        .iter()
+        .flat_map(|f| {
+            f.detected
+                .iter()
+                .filter(|m| m.confidence != Confidence::Low)
+                .map(|m| m.id.clone())
+        })
+        .collect();
     let root_declared = result.declared_project_license.clone();
     for decl in &result.cargo_declarations {
         let Some(license) = &decl.license else {
@@ -773,13 +811,29 @@ pub fn scan_project(root: &SafeRoot, contract: &Contract, options: &ScanOptions)
             .collect();
         // A package that repeats the workspace-level declaration may inherit
         // the workspace license text.
-        let applicable: &BTreeSet<String> =
-            if local.is_empty() && root_declared.as_deref() == Some(license.as_str()) {
-                &detected
-            } else {
-                &local
-            };
-        if applicable.is_empty() {
+        let local_confirmed: BTreeSet<String> = result
+            .license_files
+            .iter()
+            .filter(|f| {
+                manifest_dir.is_empty()
+                    || f.path == manifest_dir
+                    || f.path.starts_with(&format!("{manifest_dir}/"))
+            })
+            .flat_map(|f| {
+                f.detected
+                    .iter()
+                    .filter(|m| m.confidence != Confidence::Low)
+                    .map(|m| m.id.clone())
+            })
+            .collect();
+        let inherited = local.is_empty() && root_declared.as_deref() == Some(license.as_str());
+        let applicable_all: &BTreeSet<String> = if inherited { &detected } else { &local };
+        let applicable: &BTreeSet<String> = if inherited {
+            &detected_confirmed
+        } else {
+            &local_confirmed
+        };
+        if applicable_all.is_empty() {
             let is_root = decl.manifest == "Cargo.toml";
             result.diagnostics.push(
                 Diagnostic::new(
@@ -805,6 +859,26 @@ pub fn scan_project(root: &SafeRoot, contract: &Contract, options: &ScanOptions)
                 .rationale(
                     "A declaration alone is not the license text required for distribution.",
                 ),
+            );
+            continue;
+        }
+        if applicable.is_empty() {
+            result.diagnostics.push(
+                Diagnostic::new(
+                    "LIC012",
+                    Severity::Medium,
+                    "Only low-confidence license candidates found",
+                    format!(
+                        "{} declares '{}' but the only matching texts are low-confidence variants [{}]",
+                        decl.manifest,
+                        license,
+                        applicable_all.iter().cloned().collect::<Vec<_>>().join(", ")
+                    ),
+                )
+                .at(Location::file(&decl.manifest))
+                .disposition(Disposition::FollowUp)
+                .detected(license.clone())
+                .rationale("A candidate match is not a determination and does not satisfy the declaration."),
             );
             continue;
         }

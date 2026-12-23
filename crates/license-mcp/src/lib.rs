@@ -95,7 +95,7 @@ impl Server {
             use_mode: UseMode::StaticLink,
             max_file_bytes: 8 * 1024 * 1024,
             require_contract,
-            allow_initial_contract: false,
+            bootstrap_approved_head: None,
             cross_language: false,
             approval_evidence: None,
         })

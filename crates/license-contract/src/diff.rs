@@ -1234,6 +1234,7 @@ mod completeness_tests {
                 reference: None,
                 conditions: vec![],
             }),
+            target_head: None,
         });
         let mut candidate = base.clone();
         candidate.exceptions[0].path = Some("**".into());

@@ -19,7 +19,7 @@ license-analyzer [GLOBAL OPTIONS] <COMMAND>
 | `--strict` | off | Treat incomplete analysis as exit code 2. |
 | `--all-features` | off | Resolve all Cargo features. |
 | `--allow-network` | off | Allow cargo metadata to access the network. Offline by default. |
-| `--allow-initial-contract` | off | Accept a base ref that has no contract yet. |
+| `--bootstrap-approved-head <SHA>` | none | Full HEAD SHA approved by the owner for the one-time initial bootstrap. Only valid when the base has no contract. |
 | `--use-mode <MODE>` | `static-link` | Assumed dependency use: `static-link`, `dynamic-link`, `separate-process`, `source-reuse`, `binary-distribution`, `source-distribution`. |
 | `--max-file-bytes <N>` | 8 MiB | Maximum text file size analyzed. |
 | `--approval-evidence <FILE>` | none | Trusted approval evidence JSON, supplied from outside the candidate worktree. Candidate-declared approvals are never trusted. |

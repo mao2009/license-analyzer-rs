@@ -162,6 +162,14 @@ accepts approval evidence, so MCP runs always treat approvals as unverified.
 excluded so that adding an approval cannot invalidate the digest it approves.
 `contract_full_digest` (internal) includes approvals for evidence purposes.
 
+## Exceptions
+
+An exception suppresses only the policy verdict for the terms it targets (matched by
+`license`, `package` and `path`). Compatibility assessment, distribution obligations,
+`WITH`-exception state, `LicenseRef` review and provenance checks still run. If an
+exception has `target_head`, it applies only when the analysis HEAD equals that full
+SHA; otherwise it is reported as stale (`LIC062`) and does not suppress anything.
+
 ## Weakening detection
 
 The candidate contract is compared against the contract at a trusted base ref. The
@@ -193,5 +201,12 @@ license-analyzer --path . --base origin/main check-contract-change
 license-analyzer --path . --base origin/main check
 ```
 
-`--allow-initial-contract` is the only way to accept a base ref with no contract.
-It is intended for the first contract commit and is recorded in the report.
+`--bootstrap-approved-head <SHA>` is the only way to accept a base ref with no
+contract. The value must be the full 40/64 hex candidate HEAD and must exactly
+match `--head` (or the checked-out HEAD). Short SHAs, wildcards, booleans and
+approvals for another HEAD are rejected. It is valid only when the base has no
+contract and the contract never existed in the base history. The approval comes
+from the owner-managed repository variable
+`LICENSE_ANALYZER_BOOTSTRAP_APPROVED_HEAD`; the old boolean variable
+`LICENSE_ANALYZER_BOOTSTRAP_APPROVED` is not accepted. After the first integration,
+delete the variable and rely on the trusted-base analyzer.

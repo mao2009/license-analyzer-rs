@@ -75,9 +75,9 @@ struct Cli {
     /// Treat incomplete analysis as an error (exit code 2).
     #[arg(long, global = true)]
     strict: bool,
-    /// Accept a repository whose base ref has no contract yet.
+    /// Full HEAD SHA approved by the owner for the one-time bootstrap.
     #[arg(long, global = true)]
-    allow_initial_contract: bool,
+    bootstrap_approved_head: Option<String>,
     /// Output format.
     #[arg(long, global = true, value_enum, default_value_t = OutputFormat::Human)]
     format: OutputFormat,
@@ -153,7 +153,7 @@ fn request_from(cli: &Cli, require_contract: bool) -> AnalysisRequest {
         use_mode: cli.use_mode.into(),
         max_file_bytes: cli.max_file_bytes,
         require_contract,
-        allow_initial_contract: cli.allow_initial_contract,
+        bootstrap_approved_head: cli.bootstrap_approved_head.clone(),
         cross_language: false,
         approval_evidence: cli.approval_evidence.clone(),
     }

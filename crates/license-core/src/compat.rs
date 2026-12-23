@@ -985,11 +985,13 @@ pub fn evaluate_expression(
         }
     }
     let branch = stack.pop().expect("expression has at least one term");
-    let selected_licenses = branch
+    let mut selected_licenses = branch
         .terms
         .iter()
         .map(|i| parsed.terms()[*i].display())
         .collect::<Vec<_>>();
+    selected_licenses.sort();
+    selected_licenses.dedup();
 
     let mut notes = Vec::new();
     if parsed.has_or() {
@@ -1157,6 +1159,53 @@ mod tests {
             .selected_licenses
             .contains(&"GPL-3.0-only".to_string()));
         assert_eq!(prefer_gpl.status, CompatibilityStatus::PotentialConflict);
+    }
+
+    #[test]
+    fn or_selection_is_monotonic_under_and() {
+        let c = ctx(UseMode::StaticLink);
+        let expressions = [
+            "(MIT OR GPL-3.0-only) AND (Apache-2.0 OR GPL-3.0-only)",
+            "(MIT OR Apache-2.0) AND (BSD-3-Clause OR GPL-3.0-only)",
+            "(MIT AND GPL-3.0-only) OR (Apache-2.0 AND MIT)",
+            "((MIT OR GPL-3.0-only) AND Apache-2.0) OR BSD-3-Clause",
+            "(LicenseRef-A OR MIT) AND (GPL-3.0-only OR Apache-2.0)",
+            "(GPL-2.0-only WITH Classpath-exception-2.0 OR MIT) AND Apache-2.0",
+        ];
+        for expr in expressions {
+            let a = assess_expression(expr, &c).unwrap();
+            assert!(!a.selected_term_indices.is_empty(), "{expr}");
+            // AND aggregation is a worst-case join: the expression status is
+            // never better than any selected term.
+            for index in &a.selected_term_indices {
+                assert!(
+                    a.status.rank() >= a.per_term[*index].status.rank(),
+                    "{expr}: selected term rank {} > expression rank {}",
+                    a.per_term[*index].status.rank(),
+                    a.status.rank()
+                );
+            }
+            // Selected obligations come only from selected terms.
+            for obligation in &a.obligations {
+                assert!(
+                    a.selected_term_indices.iter().any(|i| a.per_term[*i]
+                        .obligations
+                        .iter()
+                        .any(|o| o.id == obligation.id)),
+                    "{expr}: obligation {} is not from a selected term",
+                    obligation.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_license_obligations_are_deduplicated() {
+        let a = assess_expression("MIT AND MIT", &ctx(UseMode::StaticLink)).unwrap();
+        let ids: Vec<&str> = a.obligations.iter().map(|o| o.id.as_str()).collect();
+        let unique: BTreeSet<&str> = ids.iter().copied().collect();
+        assert_eq!(ids.len(), unique.len());
+        assert_eq!(a.selected_licenses, vec!["MIT".to_string()]);
     }
 
     #[test]

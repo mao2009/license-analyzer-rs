@@ -80,6 +80,10 @@ pub struct Exception {
     pub reason: String,
     #[serde(default)]
     pub approval: Option<ExceptionApproval>,
+    /// Optional HEAD binding. When set, the exception is valid only for that
+    /// full SHA (prevents reuse after the code changed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_head: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

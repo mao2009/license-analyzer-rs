@@ -85,7 +85,7 @@ license-analyzer mcp
 
 Global options: `--path`, `--contract`, `--provenance`, `--base`, `--head`,
 `--format human|json`, `--strict`, `--all-features`, `--allow-network`,
-`--allow-initial-contract`, `--use-mode`, `--max-file-bytes`, `--approval-evidence`.
+`--bootstrap-approved-head`, `--use-mode`, `--max-file-bytes`, `--approval-evidence`.
 
 Trusted approvals must come from outside the candidate worktree; approvals written inside
 the candidate contract are reported as unverified and never clear a blocker.
@@ -132,6 +132,7 @@ escapes are rejected. See [docs/mcp.md](docs/mcp.md).
 - [Supported licenses](docs/supported-licenses.md)
 - [Limitations](docs/limitations.md)
 - [Dogfooding results](docs/dogfooding.md)
+- [CI trust boundary](docs/ci-trust-boundary.md)
 - [Issue #1 mapping](docs/issue-1-mapping.md)
 - [Distribution and release preparation](docs/package-release.md)
 - [Security policy](SECURITY.md)

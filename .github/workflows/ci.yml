@@ -156,19 +156,24 @@ jobs:
         if: env.TRUSTED_ANALYZER == 'none'
         shell: bash
         env:
-          BOOTSTRAP_APPROVED: ${{ vars.LICENSE_ANALYZER_BOOTSTRAP_APPROVED }}
+          BOOTSTRAP_APPROVED_HEAD: ${{ vars.LICENSE_ANALYZER_BOOTSTRAP_APPROVED_HEAD }}
+          OLD_BOOLEAN_APPROVAL: ${{ vars.LICENSE_ANALYZER_BOOTSTRAP_APPROVED }}
         run: |
           set -euo pipefail
+          if [ "${OLD_BOOLEAN_APPROVAL:-}" = "true" ]; then
+            echo "::error::The old boolean approval LICENSE_ANALYZER_BOOTSTRAP_APPROVED is not accepted. Use LICENSE_ANALYZER_BOOTSTRAP_APPROVED_HEAD with the full HEAD SHA."
+            exit 1
+          fi
           if [ "$BASE_HAS_CONTRACT" != "0" ]; then
             echo "::error::No trusted analyzer exists at the base commit, but the base already has a contract. Refusing to bootstrap over an existing contract."
             exit 1
           fi
-          if [ "${BOOTSTRAP_APPROVED:-}" != "true" ]; then
-            echo "::error::No trusted analyzer exists at the base commit. Owner bootstrap approval is required: set repository variable LICENSE_ANALYZER_BOOTSTRAP_APPROVED=true after reviewing this PR."
+          if [ -z "${BOOTSTRAP_APPROVED_HEAD:-}" ]; then
+            echo "::error::No trusted analyzer exists at the base commit. Owner bootstrap approval is required: set repository variable LICENSE_ANALYZER_BOOTSTRAP_APPROVED_HEAD to the full candidate HEAD SHA after reviewing this PR."
             exit 1
           fi
-          echo "::warning::Bootstrap mode: the candidate-built analyzer is used ONLY for the initial contract, with explicit owner approval. This is not a trusted-base verification."
-          cargo run -p license-cli -- --path . --base "$BASE_SHA" --head "$CANDIDATE_HEAD" --allow-initial-contract check-contract-change
+          echo "::warning::Bootstrap mode: the candidate-built analyzer is used ONLY for the initial contract, with owner approval bound to HEAD $BOOTSTRAP_APPROVED_HEAD. This is not a trusted-base verification."
+          cargo run -p license-cli -- --path . --base "$BASE_SHA" --head "$CANDIDATE_HEAD" --bootstrap-approved-head "$BOOTSTRAP_APPROVED_HEAD" check-contract-change
       # Candidate functional verification is deliberately last. It is not a
       # trust-boundary check and its result never clears a contract weakening.
       - name: Candidate analyzer functional check

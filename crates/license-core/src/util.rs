@@ -63,6 +63,18 @@ pub fn validate_head_sha(value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Validate a full git object id (40 or 64 hex characters). Short SHAs are
+/// rejected where an approval must be unambiguous.
+pub fn validate_full_head_sha(value: &str) -> Result<(), String> {
+    if (value.len() == 40 || value.len() == 64) && value.chars().all(|c| c.is_ascii_hexdigit()) {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid full HEAD '{value}': expected 40 or 64 hex characters"
+        ))
+    }
+}
+
 /// Deterministic, locale independent lowercase.
 pub fn ascii_lower(s: &str) -> String {
     s.chars()

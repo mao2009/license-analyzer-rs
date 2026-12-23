@@ -1,4 +1,6 @@
-use crate::context::{git_path_exists, git_prefix, git_show, AnalysisContext, AnalysisRequest};
+use crate::context::{
+    git_path_ever_existed, git_path_exists, git_prefix, git_show, AnalysisContext, AnalysisRequest,
+};
 use crate::package_audit::{audit_packages, PackageAuditOptions, PackageAuditReport};
 use crate::scan::{scan_project, ScanOptions, ScanResult};
 use license_contract::{
@@ -751,39 +753,25 @@ fn relative_to_root(root: &Path, path: &str) -> String {
         .replace('\\', "/")
 }
 
-fn exception_matches(
+fn exception_package_path_matches(
     exception: &Exception,
     package: &DependencyPackage,
-    ids: &BTreeSet<String>,
     manifest_rel: &str,
 ) -> bool {
-    let mut constraints = 0usize;
-    let mut matched = 0usize;
-    if let Some(license) = &exception.license {
-        constraints += 1;
-        if ParsedExpression::parse(license)
-            .map(|p| !p.license_ids().is_disjoint(ids))
-            .unwrap_or(false)
-        {
-            matched += 1;
-        }
-    }
     if let Some(pkg) = &exception.package {
-        constraints += 1;
-        if pkg == &package.name {
-            matched += 1;
+        if pkg != &package.name {
+            return false;
         }
     }
     if let Some(path) = &exception.path {
-        constraints += 1;
-        if glob::Pattern::new(path)
+        if !glob::Pattern::new(path)
             .map(|p| p.matches(manifest_rel))
             .unwrap_or(false)
         {
-            matched += 1;
+            return false;
         }
     }
-    constraints > 0 && matched == constraints
+    true
 }
 
 fn license_key(id: &str) -> String {
@@ -864,37 +852,37 @@ fn evaluate_dependency_policy(b: &mut OutcomeBuilder, deps: &DependencyReport) {
                 continue;
             }
         };
-        let ids = parsed.license_ids();
 
         let manifest_rel = relative_to_root(b.ctx.root.root(), &package.manifest_path);
-        if let Some(exception) = contract
-            .exceptions
-            .iter()
-            .find(|e| exception_matches(e, package, &ids, &manifest_rel))
-        {
-            exception_notes += 1;
-            b.add([Diagnostic::new(
-                "LIC034",
-                Severity::Info,
-                "Contract exception applied",
-                format!(
-                    "{} {} is covered by exception {} ({})",
-                    package.name,
-                    package.version,
-                    exception.id,
-                    exception
-                        .approval
-                        .as_ref()
-                        .map(|a| a.reference.clone().unwrap_or_else(|| a.approver.clone()))
-                        .unwrap_or_else(|| "no approval".into())
-                ),
-            )
-            .at(Location::file(&package.manifest_path))
-            .disposition(Disposition::Optional)
-            .detected(exception.id.clone())
-            .rationale("An owner-approved exception suppresses the policy finding; it does not make the license compatible.")
-            .unverified("whether the exception conditions still hold")]);
-            continue;
+        let mut exception_candidates: Vec<&Exception> = Vec::new();
+        for exception in &contract.exceptions {
+            if !exception_package_path_matches(exception, package, &manifest_rel) {
+                continue;
+            }
+            if let Some(target) = &exception.target_head {
+                if b.ctx.head.as_deref() != Some(target.as_str()) {
+                    b.add([Diagnostic::new(
+                        "LIC062",
+                        Severity::Major,
+                        "Exception is bound to another HEAD",
+                        format!(
+                            "{} {}: exception {} targets {} but HEAD is {}",
+                            package.name,
+                            package.version,
+                            exception.id,
+                            target,
+                            b.ctx.head.as_deref().unwrap_or("<unknown>")
+                        ),
+                    )
+                    .at(Location::file(&package.manifest_path))
+                    .disposition(Disposition::FollowUp)
+                    .detected(exception.id.clone())
+                    .rationale("A stale exception must not suppress a finding.")
+                    .unverified("whether the owner re-approved the exception for this HEAD")]);
+                    continue;
+                }
+            }
+            exception_candidates.push(exception);
         }
 
         // Dev/build-only dependencies are not assumed to be distributed.
@@ -914,6 +902,56 @@ fn evaluate_dependency_policy(b: &mut OutcomeBuilder, deps: &DependencyReport) {
         });
         b.compatibility.push(assessment.clone());
 
+        // An exception suppresses only the policy verdict for the terms it
+        // targets. Compatibility, obligations, WITH state and LicenseRef
+        // review still run below.
+        let mut suppressed: BTreeSet<usize> = BTreeSet::new();
+        let mut applied_exceptions: Vec<String> = Vec::new();
+        for exception in &exception_candidates {
+            let mut matched_term = false;
+            for index in &assessment.selected_term_indices {
+                let term = &parsed.terms()[*index];
+                let license_ok = match &exception.license {
+                    None => true,
+                    Some(target) => ParsedExpression::parse(target)
+                        .map(|p| {
+                            p.license_ids()
+                                .iter()
+                                .any(|x| license_key(x) == license_key(&term.id))
+                        })
+                        .unwrap_or(false),
+                };
+                if license_ok {
+                    suppressed.insert(*index);
+                    matched_term = true;
+                }
+            }
+            if matched_term {
+                applied_exceptions.push(exception.id.clone());
+            }
+        }
+        applied_exceptions.sort();
+        applied_exceptions.dedup();
+        if !applied_exceptions.is_empty() {
+            exception_notes += 1;
+            b.add([Diagnostic::new(
+                "LIC034",
+                Severity::Info,
+                "Contract exception applied",
+                format!(
+                    "{} {}: exceptions [{}] suppressed the policy verdict for matching terms",
+                    package.name,
+                    package.version,
+                    applied_exceptions.join(", ")
+                ),
+            )
+            .at(Location::file(&package.manifest_path))
+            .disposition(Disposition::Optional)
+            .detected(applied_exceptions.join(", "))
+            .rationale("An owner-approved exception suppresses only the matching policy finding; it does NOT make the license compatible and does not remove obligations.")
+            .unverified("approval authenticity is not established by this run; whether the exception conditions still hold")]);
+        }
+
         let mut worst = (0u8, "ALLOWED");
         let mut conditional_conditions: Vec<String> = Vec::new();
         for index in &assessment.selected_term_indices {
@@ -932,6 +970,9 @@ fn evaluate_dependency_policy(b: &mut OutcomeBuilder, deps: &DependencyReport) {
                 .rationale(
                     "LicenseRef terms are not in the SPDX list and must be reviewed manually.",
                 )]);
+                continue;
+            }
+            if suppressed.contains(index) {
                 continue;
             }
             let class = policy_term_class(&contract, &term.id);
@@ -1181,6 +1222,112 @@ fn contract_change_analysis(b: &mut OutcomeBuilder) {
     // the worktree root.
     let prefix = git_prefix(b.ctx.root.root());
     let base_contract_path = format!("{prefix}{contract_path}");
+
+    let base_has_contract = match git_path_exists(b.ctx.root.root(), &base_ref, &base_contract_path)
+    {
+        Ok(value) => value,
+        Err(err) => {
+            b.incomplete = true;
+            b.add([Diagnostic::new(
+                "LIC060",
+                Severity::Critical,
+                "Trusted base could not be inspected",
+                format!("{base_ref}:{base_contract_path}: {err}"),
+            )
+            .disposition(Disposition::MergeBlocker)
+            .rationale("An unreadable base cannot be treated as an initial contract.")]);
+            return;
+        }
+    };
+
+    if !base_has_contract {
+        match git_path_ever_existed(b.ctx.root.root(), &base_ref, &base_contract_path) {
+            Ok(true) => {
+                b.incomplete = true;
+                b.add([Diagnostic::new(
+                    "LIC060",
+                    Severity::Critical,
+                    "Base contract was deleted",
+                    format!("{base_ref}:{base_contract_path} existed in history but is absent at the base"),
+                )
+                .disposition(Disposition::MergeBlocker)
+                .rationale("Deletion of the contract is not a bootstrap and must not skip verification.")]);
+                return;
+            }
+            Err(err) => {
+                b.incomplete = true;
+                b.add([Diagnostic::new(
+                    "LIC060",
+                    Severity::Critical,
+                    "Base contract history could not be inspected",
+                    err,
+                )
+                .disposition(Disposition::MergeBlocker)]);
+                return;
+            }
+            Ok(false) => {}
+        }
+
+        let approved = b.ctx.request.bootstrap_approved_head.as_deref();
+        let head = b.ctx.head.as_deref();
+        let approved_valid = approved
+            .map(|a| {
+                license_core::util::validate_full_head_sha(a).is_ok()
+                    && head.map(|h| a.eq_ignore_ascii_case(h)).unwrap_or(false)
+            })
+            .unwrap_or(false);
+        if approved_valid {
+            b.add([Diagnostic::new(
+                "LIC064",
+                Severity::Info,
+                "Initial contract bootstrap approved",
+                format!(
+                    "Owner-approved bootstrap for HEAD {} (base has no contract)",
+                    head.unwrap_or("<unknown>")
+                ),
+            )
+            .disposition(Disposition::Optional)
+            .detected(approved.unwrap_or("").to_string())
+            .rationale(
+                "This is the single owner-approved bootstrap. It is not a trusted-base verification.",
+            )]);
+        } else {
+            b.incomplete = true;
+            b.add([Diagnostic::new(
+                "LIC060",
+                Severity::Critical,
+                "No trusted base contract and no valid bootstrap approval",
+                format!(
+                    "base has no contract; approved HEAD = {:?}; candidate HEAD = {:?}",
+                    approved, head
+                ),
+            )
+            .disposition(Disposition::MergeBlocker)
+            .rationale(
+                "The first contract requires an owner approval bound to the full candidate HEAD. \
+                 Short SHAs, wildcards, booleans and approvals for another HEAD are rejected.",
+            )
+            .suggestion("set LICENSE_ANALYZER_BOOTSTRAP_APPROVED_HEAD to the full HEAD SHA after owner review")]);
+        }
+        return;
+    }
+
+    // The base has a contract: bootstrap is never allowed.
+    if let Some(approved) = &b.ctx.request.bootstrap_approved_head {
+        b.incomplete = true;
+        b.add([Diagnostic::new(
+            "LIC060",
+            Severity::Critical,
+            "Bootstrap approval is not valid here",
+            format!(
+                "base {base_ref} already has {base_contract_path}; bootstrap approval {approved} was ignored"
+            ),
+        )
+        .disposition(Disposition::MergeBlocker)
+        .rationale("Bootstrap approval is only valid when the base has no contract.")]);
+        return;
+    }
+
     match git_show(b.ctx.root.root(), &base_ref, &base_contract_path) {
         Ok(text) => match parse_contract(&text) {
             Ok(base) => {
@@ -1235,31 +1382,17 @@ fn contract_change_analysis(b: &mut OutcomeBuilder) {
             }
         },
         Err(err) => {
-            let base_has_contract =
-                git_path_exists(b.ctx.root.root(), &base_ref, &base_contract_path).unwrap_or(true);
-            if b.ctx.request.allow_initial_contract && !base_has_contract {
-                b.add([Diagnostic::new(
-                    "LIC064",
-                    Severity::Info,
-                    "No trusted base contract",
-                    format!("{base_ref}:{contract_path}: {err}"),
-                )
-                .disposition(Disposition::Optional)
-                .rationale("Initial contract accepted explicitly by the operator.")]);
-            } else {
-                b.incomplete = true;
-                b.add([Diagnostic::new(
-                    "LIC060",
-                    Severity::Critical,
-                    "Trusted base contract could not be read",
-                    format!("{base_ref}:{contract_path}: {err}"),
-                )
-                .disposition(Disposition::MergeBlocker)
-                .rationale(
-                    "Without the trusted base, a weakened candidate could look clean. \
-                     Use --allow-initial-contract only for the first contract.",
-                )]);
-            }
+            b.incomplete = true;
+            b.add([Diagnostic::new(
+                "LIC060",
+                Severity::Critical,
+                "Trusted base contract could not be read",
+                format!("{base_ref}:{base_contract_path}: {err}"),
+            )
+            .disposition(Disposition::MergeBlocker)
+            .rationale(
+                "The base contract exists but could not be read; this is not a bootstrap.",
+            )]);
         }
     }
 }

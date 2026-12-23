@@ -32,6 +32,20 @@ Format follows Keep a Changelog; versions use Semantic Versioning.
 - Documentation: quick start, CLI, MCP, contract, diagnostics, provenance, threat
   model, architecture, supported licenses, limitations.
 
+### Corrected in the third review round (R2-01..R2-06)
+
+- Bootstrap approval is bound to the full candidate HEAD SHA; the old boolean
+  variable is rejected, and base-contract deletion is not a bootstrap.
+- Exceptions suppress only the policy verdict for matching terms. Compatibility,
+  obligations, WITH state, LicenseRef review and provenance still run; exceptions
+  can be bound to a HEAD.
+- Low-confidence license candidates no longer satisfy Cargo declarations or count
+  as identified license text.
+- SPDX OR selection is regression-tested for nested AND combinations and duplicate
+  licenses; no false-PASS counterexample was reproduced.
+- Conditional-license exit code behavior is documented and tested.
+- CI trust-boundary settings and owner-managed GitHub controls are documented.
+
 ### Corrected in the second review round (R-01..R-07)
 
 - Approval authenticity: candidate-declared approvals are untrusted; external

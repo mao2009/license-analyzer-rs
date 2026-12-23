@@ -72,6 +72,13 @@ fn dependency_policy_denies_gpl() {
         .iter()
         .any(|d| d.id == "LIC030" && d.message.contains("gpl-dep")));
     assert!(outcome.report.summary.merge_blockers > 0);
+    // Apache NOTICE obligation is aggregated from the selected branch.
+    assert!(outcome
+        .compatibility
+        .iter()
+        .flat_map(|a| a.per_term.iter())
+        .any(|t| t.license.starts_with("Apache-2.0")
+            && t.obligations.iter().any(|o| o.id == "NOTICE")));
 }
 
 #[test]
@@ -467,6 +474,12 @@ role = "owner"
         .diagnostics
         .iter()
         .any(|d| d.id == "LIC030" && d.message.contains("gpl-dep")));
+    // The exception suppresses the policy verdict only; compatibility still runs.
+    assert!(outcome
+        .report
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC033" && d.severity == Severity::Critical));
 }
 
 #[test]
@@ -500,6 +513,13 @@ obligations = ["SOURCE_FILES"]
         .diagnostics
         .iter()
         .find(|d| d.id == "LIC031" && d.message.contains("MPL-2.0"));
+    assert_eq!(outcome.report.exit_code(false), 1);
+    assert_eq!(outcome.report.exit_code(true), 1);
+    assert_eq!(
+        outcome.report.status,
+        license_core::diagnostic::AnalysisStatus::Complete,
+        "COMPLETE means the analysis ran; it is not a policy pass"
+    );
     assert!(
         conditional.is_some(),
         "conditional branch conditions must be surfaced: {:?}",
@@ -591,4 +611,258 @@ fn conflicting_head_override_is_rejected() {
         .diagnostics
         .iter()
         .any(|d| d.id == "LIC063" && d.severity == Severity::Major));
+}
+
+fn bootstrap_repo(contract_at_base: Option<&str>) -> (tempfile::TempDir, PathBuf, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers=[]\n").unwrap();
+    if let Some(contract) = contract_at_base {
+        std::fs::write(root.join("license.contract.toml"), contract).unwrap();
+    }
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", "."]);
+    git(
+        &root,
+        &[
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "user.name=Test",
+            "commit",
+            "-q",
+            "-m",
+            "base",
+        ],
+    );
+    let head = git(&root, &["rev-parse", "HEAD"]);
+    // Candidate contract is present in the working tree from here on.
+    std::fs::write(
+        root.join("license.contract.toml"),
+        license_contract::contract_to_toml(&license_contract::default_contract()),
+    )
+    .unwrap();
+    (dir, root, head)
+}
+
+fn bootstrap_request(root: PathBuf, head: String, approved: Option<&str>) -> AnalysisRequest {
+    AnalysisRequest {
+        root,
+        base_ref: Some("HEAD".into()),
+        head: Some(head),
+        bootstrap_approved_head: approved.map(|s| s.to_string()),
+        ..AnalysisRequest::default()
+    }
+}
+
+#[test]
+fn bootstrap_accepts_only_the_full_matching_head() {
+    let (_dir, root, head) = bootstrap_repo(None);
+    let outcome = run_contract_change(bootstrap_request(root.clone(), head.clone(), Some(&head)));
+    assert!(outcome.report.diagnostics.iter().any(|d| d.id == "LIC064"));
+    assert!(!outcome.report.diagnostics.iter().any(|d| d.id == "LIC060"));
+
+    for bad in [
+        &head[..7],
+        "1111111111111111111111111111111111111111",
+        "true",
+        "*",
+        "",
+    ] {
+        let outcome = run_contract_change(bootstrap_request(root.clone(), head.clone(), Some(bad)));
+        assert!(
+            outcome.report.diagnostics.iter().any(|d| d.id == "LIC060"),
+            "approved head {bad:?} should be rejected"
+        );
+    }
+}
+
+#[test]
+fn bootstrap_is_rejected_when_base_has_a_contract() {
+    let contract = license_contract::contract_to_toml(&license_contract::default_contract());
+    let (_dir, root, head) = bootstrap_repo(Some(&contract));
+    let outcome = run_contract_change(bootstrap_request(root, head.clone(), Some(&head)));
+    assert!(outcome
+        .report
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC060" && d.title.contains("Bootstrap")));
+}
+
+#[test]
+fn bootstrap_is_rejected_when_base_contract_was_deleted() {
+    let contract = license_contract::contract_to_toml(&license_contract::default_contract());
+    let (_dir, root, _head) = bootstrap_repo(Some(&contract));
+    std::fs::remove_file(root.join("license.contract.toml")).unwrap();
+    git(&root, &["add", "-A"]);
+    git(
+        &root,
+        &[
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "user.name=Test",
+            "commit",
+            "-q",
+            "-m",
+            "delete contract",
+        ],
+    );
+    let head = git(&root, &["rev-parse", "HEAD"]);
+    std::fs::write(
+        root.join("license.contract.toml"),
+        license_contract::contract_to_toml(&license_contract::default_contract()),
+    )
+    .unwrap();
+    let outcome = run_contract_change(bootstrap_request(root, head.clone(), Some(&head)));
+    assert!(outcome
+        .report
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC060" && d.title.contains("deleted")));
+}
+
+#[test]
+fn exception_does_not_hide_with_exception_state() {
+    let (_dir, root) = project_fixture();
+    let dep_manifest = root.join("vendor/gpl-dep/Cargo.toml");
+    let text = std::fs::read_to_string(&dep_manifest).unwrap().replace(
+        "license = \"GPL-3.0-only\"",
+        "license = \"GPL-2.0-only WITH Classpath-exception-2.0\"",
+    );
+    std::fs::write(&dep_manifest, text).unwrap();
+    let contract = std::fs::read_to_string(root.join("strict.toml")).unwrap()
+        + r#"
+
+[[exceptions]]
+id = "EX-WITH"
+path = "vendor/gpl-dep/Cargo.toml"
+reason = "test exception"
+
+[exceptions.approval]
+approver = "owner"
+role = "owner"
+"#;
+    std::fs::write(root.join("with-exception.toml"), contract).unwrap();
+    let mut req = request(root);
+    req.contract_path = "with-exception.toml".into();
+    let outcome = run_check(req);
+    assert!(outcome.report.diagnostics.iter().any(|d| d.id == "LIC034"));
+    assert!(outcome
+        .report
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC033" && d.title.contains("exception was not analyzed")));
+}
+
+#[test]
+fn exception_bound_to_another_head_does_not_suppress() {
+    let (_dir, root) = project_fixture();
+    let contract = std::fs::read_to_string(root.join("strict.toml")).unwrap()
+        + r#"
+
+[[exceptions]]
+id = "EX-OLD"
+path = "vendor/gpl-dep/Cargo.toml"
+reason = "stale exception"
+target_head = "1111111111111111111111111111111111111111"
+
+[exceptions.approval]
+approver = "owner"
+role = "owner"
+"#;
+    std::fs::write(root.join("stale-exception.toml"), contract).unwrap();
+    let mut req = request(root);
+    req.contract_path = "stale-exception.toml".into();
+    let outcome = run_check(req);
+    assert!(outcome.report.diagnostics.iter().any(|d| d.id == "LIC062"));
+    assert!(outcome
+        .report
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC030" && d.message.contains("gpl-dep")));
+}
+
+#[test]
+fn exception_suppresses_only_the_terms_it_targets() {
+    let (_dir, root) = project_fixture();
+    let dep_manifest = root.join("vendor/gpl-dep/Cargo.toml");
+    let text = std::fs::read_to_string(&dep_manifest).unwrap().replace(
+        "license = \"GPL-3.0-only\"",
+        "license = \"MIT AND GPL-3.0-only\"",
+    );
+    std::fs::write(&dep_manifest, text).unwrap();
+    let contract = std::fs::read_to_string(root.join("strict.toml")).unwrap()
+        + r#"
+
+[[exceptions]]
+id = "EX-MIT-ONLY"
+license = "MIT"
+package = "gpl-dep"
+reason = "targets MIT only"
+
+[exceptions.approval]
+approver = "owner"
+role = "owner"
+"#;
+    std::fs::write(root.join("and-exception.toml"), contract).unwrap();
+    let mut req = request(root);
+    req.contract_path = "and-exception.toml".into();
+    let outcome = run_check(req);
+    // The GPL term is not covered by the MIT exception and must still block.
+    assert!(outcome
+        .report
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC030" && d.message.contains("gpl-dep")));
+}
+
+#[test]
+fn low_confidence_license_candidate_does_not_satisfy_a_declaration() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("low-confidence");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::copy(
+        workspace_root().join("fixtures/licenses/bsd-4-clause.txt"),
+        root.join("LICENSE"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname=\"low\"\nversion=\"0.1.0\"\nlicense=\"BSD-3-Clause\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("license.contract.toml"),
+        r#"
+schema_version = "1"
+project_license = "MIT"
+[policy]
+allowed = ["BSD-3-Clause"]
+"#,
+    )
+    .unwrap();
+    let outcome = run_scan(AnalysisRequest {
+        root,
+        ..AnalysisRequest::default()
+    });
+    let scan = outcome.scan.unwrap();
+    let license = scan
+        .license_files
+        .iter()
+        .find(|f| f.path == "LICENSE")
+        .expect("LICENSE analyzed");
+    assert!(license
+        .detected
+        .iter()
+        .all(|m| m.confidence == license_core::detect::Confidence::Low));
+    assert!(scan
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC010" && d.title.contains("Unconfirmed")));
+    assert!(scan
+        .diagnostics
+        .iter()
+        .any(|d| { d.id == "LIC012" && d.title.contains("low-confidence") }));
 }

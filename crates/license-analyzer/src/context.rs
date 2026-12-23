@@ -28,8 +28,8 @@ pub struct AnalysisRequest {
     pub max_file_bytes: u64,
     /// Whether a missing/invalid contract is an analysis error for this command.
     pub require_contract: bool,
-    /// Explicitly accept a repository whose base ref has no contract.
-    pub allow_initial_contract: bool,
+    /// Full HEAD SHA approved by the owner for the one-time bootstrap.
+    pub bootstrap_approved_head: Option<String>,
     /// Use identifier-erasing mode for cross-language similarity.
     pub cross_language: bool,
     /// Externally supplied approval evidence (must be outside the root).
@@ -52,7 +52,7 @@ impl Default for AnalysisRequest {
             use_mode: UseMode::StaticLink,
             max_file_bytes: 8 * 1024 * 1024,
             require_contract: true,
-            allow_initial_contract: false,
+            bootstrap_approved_head: None,
             cross_language: false,
             approval_evidence: None,
         }
@@ -134,6 +134,25 @@ pub fn git_path_exists(
     } else {
         Err(stderr.trim().to_string())
     }
+}
+
+/// Whether a path ever existed in the history reachable from a ref.
+pub fn git_path_ever_existed(
+    root: &std::path::Path,
+    reference: &str,
+    path: &str,
+) -> Result<bool, String> {
+    license_core::util::validate_git_ref(reference)?;
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-list", "-1", reference, "--", path])
+        .output()
+        .map_err(|e| format!("git could not be executed: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Ok(!String::from_utf8_lossy(&output.stdout).trim().is_empty())
 }
 
 /// Prefix of the analysis root inside the git worktree (empty at the top).

@@ -205,6 +205,10 @@ pub fn validate_contract(contract: &Contract) -> Result<(), ContractError> {
         if let Some(path) = &exception.path {
             check_glob(&format!("exceptions[{i}].path"), path)?;
         }
+        if let Some(head) = &exception.target_head {
+            license_core::util::validate_full_head_sha(head)
+                .map_err(|e| invalid(format!("exceptions[{i}].target_head: {e}")))?;
+        }
         match &exception.approval {
             None => {
                 return Err(invalid(format!(
@@ -616,6 +620,7 @@ mod tests {
             path: None,
             reason: "test".into(),
             approval: None,
+            target_head: None,
         });
         let err = validate_contract(&c).unwrap_err();
         assert!(err.to_string().contains("no owner approval"));
@@ -636,6 +641,7 @@ mod tests {
                 reference: None,
                 conditions: vec![],
             }),
+            target_head: None,
         });
         assert!(validate_contract(&c).is_err());
     }

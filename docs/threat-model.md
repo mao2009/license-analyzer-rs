@@ -81,4 +81,4 @@ Recommended external controls:
 - Re-approval when HEAD changes after approval (the tool enforces HEAD binding, GitHub
   enforces the merge gate).
 
-These are deployment controls outside this repository and are not verified by the tool.
+These are deployment controls outside this repository and are not verified by the tool. See [ci-trust-boundary.md](ci-trust-boundary.md) for the observed settings and the bootstrap procedure.

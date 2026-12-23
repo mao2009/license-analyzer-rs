@@ -72,7 +72,8 @@
         "package": {"type": ["string", "null"]},
         "path": {"type": ["string", "null"]},
         "reason": {"type": "string", "minLength": 1},
-        "approval": {"oneOf": [{"$ref": "#/$defs/exception_approval"}, {"type": "null"}]}
+        "approval": {"oneOf": [{"$ref": "#/$defs/exception_approval"}, {"type": "null"}]},
+        "target_head": {"type": ["string", "null"]}
       }
     },
     "exception_approval": {
