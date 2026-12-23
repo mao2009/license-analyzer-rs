@@ -141,7 +141,7 @@ impl<'a> Builder<'a> {
                         .find(|a| a.subject == subject || a.subject == "*")
                     {
                         Some(approval) => {
-                            approval_id = Some(approval.id.clone());
+                            let attempted_id = approval.id.clone();
                             wildcard = approval.subject == "*";
                             approval_conditions = approval.conditions.clone();
                             match approval_problem(
@@ -152,13 +152,15 @@ impl<'a> Builder<'a> {
                                 self.repository,
                             ) {
                                 None if wildcard && severity == Severity::Critical => {
-                                    problem = Some(
-                                        "a wildcard approval cannot clear a CRITICAL change; use a subject-specific approval"
-                                            .into(),
-                                    )
+                                    problem = Some(format!(
+                                        "approval {attempted_id}: a wildcard approval cannot clear a CRITICAL change; use a subject-specific approval"
+                                    ))
                                 }
-                                None => approved = true,
-                                Some(p) => problem = Some(p),
+                                None => {
+                                    approved = true;
+                                    approval_id = Some(attempted_id);
+                                }
+                                Some(p) => problem = Some(format!("approval {attempted_id}: {p}")),
                             }
                         }
                         None => problem = Some("no trusted owner approval for this change".into()),

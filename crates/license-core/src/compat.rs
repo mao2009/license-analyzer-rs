@@ -786,21 +786,30 @@ pub fn assess(license: &str, ctx: &CompatibilityContext) -> CompatibilityAssessm
     // Target is copyleft.
     if target.is_gpl {
         if target.version == Some(2) && license.to_ascii_uppercase().starts_with("APACHE-2.0") {
-            return finish(
-                license,
-                ctx,
-                draft(
+            let (status, rule, rationale) = if target.or_later {
+                (
+                    CompatibilityStatus::LegalReviewRequired,
+                    "GPL2-OR-LATER-APACHE",
+                    "GPL-2.0-or-later can be taken as GPL-3.0, where Apache-2.0 is compatible. Which version applies is a legal choice.",
+                )
+            } else {
+                (
                     CompatibilityStatus::PotentialConflict,
                     "GPL2-APACHE",
                     "Apache-2.0 is not compatible with GPL-2.0-only because of its additional patent and notice terms.",
                 )
+            };
+            return finish(
+                license,
+                ctx,
+                draft(status, rule, rationale)
                 .obligations(obligations)
                 .condition("legal review required")
                 .reference(reference(
-                    "GPL2-APACHE",
+                    rule,
                     "https://www.gnu.org/licenses/gpl-faq.html",
                     None,
-                    "Apache-2.0 dependency in a GPL-2.0-only project",
+                    "Apache-2.0 dependency in a GPL-2.0 project; the applicable GPL version depends on the or-later choice",
                 )),
             );
         }

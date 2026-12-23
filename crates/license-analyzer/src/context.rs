@@ -129,10 +129,7 @@ pub fn git_path_exists(
         return Ok(true);
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if stderr.contains("does not exist")
-        || stderr.contains("exists on disk, but not in")
-        || stderr.contains("Not a valid object name")
-    {
+    if stderr.contains("does not exist") || stderr.contains("exists on disk, but not in") {
         Ok(false)
     } else {
         Err(stderr.trim().to_string())
