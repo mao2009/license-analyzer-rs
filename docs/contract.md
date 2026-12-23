@@ -133,7 +133,8 @@ whose digest does not match the candidate contract, is rejected. HEAD binding is
 the evidence `target_head` must be the full 40/64 hex SHA. The approval repository is
 compared with the repository's `origin` remote URL; without a known origin approvals
 cannot be verified. An AI cannot approve its own change. Wildcard (`*`) approvals are
-accepted but flagged as unscoped.
+accepted for non-CRITICAL changes but flagged as unscoped; a wildcard can never clear a
+CRITICAL change.
 
 ```json
 {

@@ -14,7 +14,7 @@ license-analyzer [GLOBAL OPTIONS] <COMMAND>
 | `--contract <PATH>` | `license.contract.toml` | Contract path relative to the root. Absolute paths and `..` are rejected. |
 | `--provenance <PATH>` | `provenance.toml` | Provenance ledger path relative to the root. |
 | `--base <REF>` | none | Trusted base git ref for contract change detection. |
-| `--head <SHA>` | git HEAD | Candidate HEAD used to bind approvals. |
+| `--head <SHA>` | git HEAD | Candidate HEAD used to bind approvals. If it disagrees with the actual checkout HEAD, it is rejected (`LIC063`) and the actual HEAD is used. |
 | `--format human\|json` | `human` | Output format. |
 | `--strict` | off | Treat incomplete analysis as exit code 2. |
 | `--all-features` | off | Resolve all Cargo features. |

@@ -814,17 +814,24 @@ impl ContractDiff {
                 } else {
                     "LIC064"
                 };
+                // An approved weakening is recorded, but it must not remain a
+                // blocking severity: the owner approval is the gate.
+                let severity = if change.approved && change.weakening {
+                    Severity::Info
+                } else {
+                    change.severity
+                };
                 let mut d = Diagnostic::new(
                     diag_id,
-                    change.severity,
+                    severity,
                     format!("Contract change: {}", change.id),
                     change.description.clone(),
                 )
                 .at(Location::region(format!("contract:{}", change.subject)))
                 .disposition(disposition)
                 .detected(format!(
-                    "before={:?} after={:?}",
-                    change.before, change.after
+                    "before={:?} after={:?} (change severity {:?})",
+                    change.before, change.after, change.severity
                 ))
                 .rationale(
                     "The candidate contract differs from the trusted base. Weakening must be \
@@ -976,6 +983,11 @@ mod tests {
             .unwrap();
         assert!(change.approved);
         assert_eq!(d.merge_blockers, 0);
+        // An approved weakening is reported as information, not as a blocker.
+        let diags = d.to_diagnostics();
+        assert!(diags
+            .iter()
+            .any(|diag| diag.id == "LIC064" && diag.severity == Severity::Info));
     }
 
     #[test]

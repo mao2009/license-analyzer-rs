@@ -629,6 +629,25 @@ pub fn assess(license: &str, ctx: &CompatibilityContext) -> CompatibilityAssessm
                 .unverified("whether relinkable objects are actually provided"),
             );
         }
+        if dep.family == LicenseFamily::WeakCopyleft {
+            return finish(
+                license,
+                ctx,
+                draft(
+                    CompatibilityStatus::ObligationRequired,
+                    "WEAK-COPYLEFT",
+                    "A weak-copyleft dependency requires identifying the covered files and providing their source; it is not a plain permissive dependency.",
+                )
+                .obligations(obligations)
+                .condition("identify files covered by the weak copyleft license")
+                .reference(reference(
+                    "WEAK-COPYLEFT",
+                    "https://spdx.org/licenses/",
+                    None,
+                    "weak-copyleft dependency with a permissive project",
+                )),
+            );
+        }
         if dep.is_gpl || dep.is_agpl {
             if ctx.use_mode == UseMode::SeparateProcess && !dep.is_agpl {
                 return finish(
@@ -680,7 +699,7 @@ pub fn assess(license: &str, ctx: &CompatibilityContext) -> CompatibilityAssessm
             "Permissive license: include copyright and permission notices.",
         )
         .obligations(obligations.clone())
-        .reference(if license.to_ascii_uppercase().starts_with("MIT") {
+        .reference(if license.eq_ignore_ascii_case("MIT") {
             reference(
                 "PERM-ATTRIBUTION",
                 "https://opensource.org/license/mit",

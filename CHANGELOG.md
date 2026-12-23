@@ -86,7 +86,7 @@ Format follows Keep a Changelog; versions use Semantic Versioning.
 ### Known limitations
 
 - SARIF and baseline files are not implemented.
-- Distribution audit does not inspect `cargo package` contents or binary internals.
+- Distribution audit inspects `cargo package --list` contents but does not build every crate (internal crates are unpublished) and does not inspect binary internals.
 - Cross-language similarity is token-based, not semantic.
 - GitHub CI workflows are provided but were not executed in this environment.
 - Dogfooding beyond this repository was not verified in this environment.

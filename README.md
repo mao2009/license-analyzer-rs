@@ -35,7 +35,7 @@ Status labels used below:
 | Baseline files | Not supported in v0.1.0 (contract diff + approvals are used instead) |
 | Binary/ROM reverse engineering | Not supported |
 | Cross-language semantic similarity engine | Not supported (token comparison + external adapters only) |
-| CI on GitHub (Linux/Windows/macOS, MSRV 1.95) | Workflow provided and running; Linux fmt/clippy/test/build pass, Windows/MSRV/self-audit findings are being corrected in this round. Final status is recorded in the PR, not claimed here. |
+| CI on GitHub (Linux/Windows/macOS, MSRV 1.95) | Partially verified: see [PR #2](https://github.com/mao2009/license-analyzer-rs/pull/2) for live status. Contract-change requires owner bootstrap approval; macOS was still queued at the last check. Not claimed fully green. |
 | Dogfooding on other Analyzer projects / BIOS projects | Read-only scan/dependency runs on 5 projects; full policy checks not verified (see [docs/dogfooding.md](docs/dogfooding.md)) |
 
 ## Design principles

@@ -111,6 +111,39 @@ pub fn git_show(root: &std::path::Path, reference: &str, path: &str) -> Result<S
     run_git(root, &["show", &format!("{reference}:{path}")])
 }
 
+/// Whether a path exists in a git tree. `Ok(false)` only for a genuine absence;
+/// other git failures stay errors so they cannot be mistaken for bootstrap.
+pub fn git_path_exists(
+    root: &std::path::Path,
+    reference: &str,
+    path: &str,
+) -> Result<bool, String> {
+    license_core::util::validate_git_ref(reference)?;
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["cat-file", "-e", &format!("{reference}:{path}")])
+        .output()
+        .map_err(|e| format!("git could not be executed: {e}"))?;
+    if output.status.success() {
+        return Ok(true);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("does not exist")
+        || stderr.contains("exists on disk, but not in")
+        || stderr.contains("Not a valid object name")
+    {
+        Ok(false)
+    } else {
+        Err(stderr.trim().to_string())
+    }
+}
+
+/// Prefix of the analysis root inside the git worktree (empty at the top).
+pub fn git_prefix(root: &std::path::Path) -> String {
+    run_git(root, &["rev-parse", "--show-prefix"]).unwrap_or_default()
+}
+
 pub struct AnalysisContext {
     pub request: AnalysisRequest,
     pub root: SafeRoot,

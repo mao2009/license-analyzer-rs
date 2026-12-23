@@ -14,7 +14,8 @@ Rust製OSSライセンス解析ツール。ライセンス・依存関係・コ�
 - 部分的に検証: ライセンス本文の推定(ヒューリスティック)、独自条項検出、コード類似性
   (合成fixture)、配布物監査。
 - 未対応: SARIF、baseline、バイナリ逆解析、言語横断の意味解析、GUI/Web/LLM。
-- この環境では未検証: GitHub CI、他プロジェクトでのdogfooding。
+- CI: [PR #2](https://github.com/mao2009/license-analyzer-rs/pull/2) 参照。contract-changeはOwner bootstrap承認待ち、macOSは未完了。全項目greenとは主張しません。
+- 一部未検証: 他プロジェクトでの完全なcheck。
 
 空の解析結果・読めないファイル・未対応範囲は **PASSとして扱いません**。
 不明なライセンス本文はMITと推定しません。

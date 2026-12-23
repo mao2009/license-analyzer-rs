@@ -137,6 +137,11 @@ jobs:
         run: |
           set -euo pipefail
           git worktree add "$RUNNER_TEMP/trusted" "$BASE_SHA"
+          # Build from inside the trusted worktree: cargo/rustup read
+          # .cargo/config.toml and rust-toolchain.toml relative to the current
+          # directory. Running from the candidate checkout would let candidate
+          # configuration execute during the "trusted" build.
+          cd "$RUNNER_TEMP/trusted"
           cargo build --manifest-path "$RUNNER_TEMP/trusted/Cargo.toml" -p license-cli --release
           echo "TRUSTED_BIN=$RUNNER_TEMP/trusted/target/release/license-analyzer" >> "$GITHUB_ENV"
       # Trusted verification runs BEFORE any candidate-built binary. Later
@@ -154,6 +159,10 @@ jobs:
           BOOTSTRAP_APPROVED: ${{ vars.LICENSE_ANALYZER_BOOTSTRAP_APPROVED }}
         run: |
           set -euo pipefail
+          if [ "$BASE_HAS_CONTRACT" != "0" ]; then
+            echo "::error::No trusted analyzer exists at the base commit, but the base already has a contract. Refusing to bootstrap over an existing contract."
+            exit 1
+          fi
           if [ "${BOOTSTRAP_APPROVED:-}" != "true" ]; then
             echo "::error::No trusted analyzer exists at the base commit. Owner bootstrap approval is required: set repository variable LICENSE_ANALYZER_BOOTSTRAP_APPROVED=true after reviewing this PR."
             exit 1

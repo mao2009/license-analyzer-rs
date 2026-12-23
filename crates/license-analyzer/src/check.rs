@@ -1,4 +1,4 @@
-use crate::context::{git_show, AnalysisContext, AnalysisRequest};
+use crate::context::{git_path_exists, git_prefix, git_show, AnalysisContext, AnalysisRequest};
 use crate::package_audit::{audit_packages, PackageAuditOptions, PackageAuditReport};
 use crate::scan::{scan_project, ScanOptions, ScanResult};
 use license_contract::{
@@ -169,17 +169,24 @@ impl OutcomeBuilder {
         evidence.input_digest = self.input_digest;
         evidence.tools.extend(self.extra_tools);
         evidence.execution_failures.extend(self.extra_failures);
-        if let Some(trusted) = &self.trusted_approval {
-            if let Some(approval) = trusted.approvals.first() {
-                evidence.approval = Some(ApprovalBinding {
-                    repository: trusted.repository.clone(),
-                    target_head: trusted.target_head.clone(),
-                    contract_digest: trusted.contract_digest.clone(),
-                    subject: approval.subject.clone(),
-                    approver: approval.approver.clone(),
-                    approver_role: approval.role.clone(),
-                    conditions: approval.conditions.clone(),
-                });
+        if let (Some(trusted), Some(diff)) = (&self.trusted_approval, &self.contract_diff) {
+            // Only report the approval that actually cleared a weakening.
+            if let Some(change) = diff.changes.iter().find(|c| c.approved && c.weakening) {
+                if let Some(approval) = trusted
+                    .approvals
+                    .iter()
+                    .find(|a| change.approval_id.as_deref() == Some(a.id.as_str()))
+                {
+                    evidence.approval = Some(ApprovalBinding {
+                        repository: trusted.repository.clone(),
+                        target_head: trusted.target_head.clone(),
+                        contract_digest: trusted.contract_digest.clone(),
+                        subject: approval.subject.clone(),
+                        approver: approval.approver.clone(),
+                        approver_role: approval.role.clone(),
+                        conditions: approval.conditions.clone(),
+                    });
+                }
             }
         }
         let mut report = Report::new(self.scope, evidence, self.diagnostics);
@@ -1170,7 +1177,11 @@ fn contract_change_analysis(b: &mut OutcomeBuilder) {
         return;
     };
     let contract_path = b.ctx.request.contract_path.clone();
-    match git_show(b.ctx.root.root(), &base_ref, &contract_path) {
+    // contract_path is relative to the analysis root; git resolves it against
+    // the worktree root.
+    let prefix = git_prefix(b.ctx.root.root());
+    let base_contract_path = format!("{prefix}{contract_path}");
+    match git_show(b.ctx.root.root(), &base_ref, &base_contract_path) {
         Ok(text) => match parse_contract(&text) {
             Ok(base) => {
                 let trusted = match &b.ctx.request.approval_evidence {
@@ -1224,7 +1235,9 @@ fn contract_change_analysis(b: &mut OutcomeBuilder) {
             }
         },
         Err(err) => {
-            if b.ctx.request.allow_initial_contract {
+            let base_has_contract =
+                git_path_exists(b.ctx.root.root(), &base_ref, &base_contract_path).unwrap_or(true);
+            if b.ctx.request.allow_initial_contract && !base_has_contract {
                 b.add([Diagnostic::new(
                     "LIC064",
                     Severity::Info,

@@ -110,15 +110,25 @@ fn is_binary_asset(path: &str) -> bool {
 }
 
 /// Crate directory relative to the analysis root, normalized to `/`.
-fn crate_dir_relative(root: &std::path::Path, manifest: &std::path::Path) -> String {
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let manifest = std::fs::canonicalize(manifest).unwrap_or_else(|_| manifest.to_path_buf());
-    manifest
+fn crate_dir_relative(
+    root: &std::path::Path,
+    manifest: &std::path::Path,
+) -> Result<String, String> {
+    let root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
+    let manifest = std::fs::canonicalize(manifest).map_err(|e| e.to_string())?;
+    let parent = manifest
         .parent()
-        .and_then(|p| p.strip_prefix(&root).ok())
-        .unwrap_or(std::path::Path::new(""))
-        .to_string_lossy()
-        .replace('\\', "/")
+        .ok_or_else(|| format!("manifest has no parent: {}", manifest.display()))?;
+    parent
+        .strip_prefix(&root)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .map_err(|_| {
+            format!(
+                "crate directory {} is outside the analysis root {}",
+                parent.display(),
+                root.display()
+            )
+        })
 }
 
 fn matched_by_contract_exclude(contract: &Contract, path: &str) -> Option<String> {
@@ -296,17 +306,30 @@ pub fn audit_packages(
                     .map(|l| l.trim().to_string())
                     .filter(|l| !l.is_empty())
                     .collect();
+                let basename = |f: &str| f.rsplit('/').next().unwrap_or(f).to_string();
                 let license_files: Vec<String> = files
                     .iter()
                     .filter(|f| {
-                        let lower = f.to_ascii_lowercase();
-                        lower.contains("license") || lower.contains("copying")
+                        matches!(
+                            license_core::detect::license_file_kind(&basename(f)),
+                            Some(
+                                license_core::detect::LicenseFileKind::License
+                                    | license_core::detect::LicenseFileKind::Copying
+                                    | license_core::detect::LicenseFileKind::Unlicense
+                                    | license_core::detect::LicenseFileKind::Copyright
+                            )
+                        )
                     })
                     .cloned()
                     .collect();
                 let notice_files: Vec<String> = files
                     .iter()
-                    .filter(|f| f.to_ascii_uppercase().contains("NOTICE"))
+                    .filter(|f| {
+                        matches!(
+                            license_core::detect::license_file_kind(&basename(f)),
+                            Some(license_core::detect::LicenseFileKind::Notice)
+                        )
+                    })
                     .cloned()
                     .collect();
                 let binary_assets: Vec<String> = files
@@ -314,15 +337,35 @@ pub fn audit_packages(
                     .filter(|f| is_binary_asset(f))
                     .cloned()
                     .collect();
-                let crate_dir =
-                    crate_dir_relative(root.root(), std::path::Path::new(&package.manifest_path));
+                let crate_dir = match crate_dir_relative(
+                    root.root(),
+                    std::path::Path::new(&package.manifest_path),
+                ) {
+                    Ok(dir) => Some(dir),
+                    Err(err) => {
+                        diagnostics.push(
+                            Diagnostic::new(
+                                "LIC080",
+                                Severity::Major,
+                                "Crate directory could not be determined",
+                                format!("{} {}: {err}", package.name, package.version),
+                            )
+                            .disposition(Disposition::MergeBlocker)
+                            .rationale(
+                                "Without the crate's root-relative directory, the distribution cannot be compared with the analyzed scope.",
+                            ),
+                        );
+                        None
+                    }
+                };
                 let excluded_from_analysis: Vec<String> = files
                     .iter()
                     .filter_map(|f| {
-                        let full = if crate_dir.is_empty() {
+                        let dir = crate_dir.as_ref()?;
+                        let full = if dir.is_empty() {
                             f.clone()
                         } else {
-                            format!("{crate_dir}/{f}")
+                            format!("{dir}/{f}")
                         };
                         matched_by_contract_exclude(contract, &full)
                             .map(|p| format!("{full} (excluded by {p})"))
@@ -482,7 +525,10 @@ mod tests {
         std::fs::create_dir_all(&crate_dir).unwrap();
         let manifest = crate_dir.join("Cargo.toml");
         std::fs::write(&manifest, "[package]\nname=\"foo\"\nversion=\"0.1.0\"\n").unwrap();
-        assert_eq!(crate_dir_relative(dir.path(), &manifest), "crates/foo");
+        assert_eq!(
+            crate_dir_relative(dir.path(), &manifest).unwrap(),
+            "crates/foo"
+        );
     }
 
     #[test]
