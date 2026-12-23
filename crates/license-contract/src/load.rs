@@ -526,10 +526,16 @@ pub fn check_change(
     trusted_base: &Contract,
     candidate: &Contract,
     head: Option<&str>,
+    repository: Option<&str>,
 ) -> Result<diff::ContractDiff, ContractError> {
     validate_contract(trusted_base)?;
     validate_contract(candidate)?;
-    Ok(diff::compare_contracts(trusted_base, candidate, head))
+    Ok(diff::compare_contracts(
+        trusted_base,
+        candidate,
+        head,
+        repository,
+    ))
 }
 
 #[cfg(test)]

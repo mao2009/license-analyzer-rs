@@ -65,13 +65,38 @@ pub struct ContractDiff {
     pub approved_weakenings: usize,
 }
 
+fn normalize_repository(repo: &str) -> String {
+    let mut r = repo.trim().to_ascii_lowercase();
+    if let Some(rest) = r.strip_prefix("git@github.com:") {
+        r = format!("https://github.com/{rest}");
+    }
+    r = r.trim_end_matches(".git").trim_end_matches('/').to_string();
+    r
+}
+
 fn approval_problem(
     approval: &ContractApproval,
     candidate: &Contract,
     head: Option<&str>,
+    repository: Option<&str>,
 ) -> Option<String> {
     if approval.repository.trim().is_empty() {
         return Some("approval has no repository".into());
+    }
+    match repository {
+        None => {
+            return Some(
+                "repository identity is unknown; approval binding cannot be verified".into(),
+            )
+        }
+        Some(actual) => {
+            if normalize_repository(&approval.repository) != normalize_repository(actual) {
+                return Some(format!(
+                    "approval is bound to repository '{}' but the analysis is for '{}'",
+                    approval.repository, actual
+                ));
+            }
+        }
     }
     let role = approval.role.to_ascii_lowercase();
     if role != "owner" && role != "legal" {
@@ -100,7 +125,11 @@ fn approval_problem(
         Some(head) => {
             let target = approval.target_head.to_ascii_lowercase();
             let head = head.to_ascii_lowercase();
-            if target.len() < 7 || !(head.starts_with(&target) || target.starts_with(&head)) {
+            let head_valid = head.len() >= 7 && head.chars().all(|c| c.is_ascii_hexdigit());
+            let target_valid = target.len() >= 7 && target.chars().all(|c| c.is_ascii_hexdigit());
+            // Only the candidate HEAD may extend the approved target prefix;
+            // a short caller-supplied HEAD must not match a longer approval.
+            if !head_valid || !target_valid || !head.starts_with(&target) {
                 return Some(format!(
                     "approval targets HEAD {target} but the candidate is {head}"
                 ));
@@ -136,6 +165,7 @@ struct Builder<'a> {
     changes: Vec<ContractChange>,
     candidate: &'a Contract,
     head: Option<&'a str>,
+    repository: Option<&'a str>,
 }
 
 impl<'a> Builder<'a> {
@@ -159,7 +189,7 @@ impl<'a> Builder<'a> {
             match find_approval(&self.candidate.approvals, &subject) {
                 Some(approval) => {
                     approval_id = Some(approval.id.clone());
-                    match approval_problem(approval, self.candidate, self.head) {
+                    match approval_problem(approval, self.candidate, self.head, self.repository) {
                         None => approved = true,
                         Some(p) => problem = Some(p),
                     }
@@ -198,11 +228,13 @@ pub fn compare_contracts(
     base: &Contract,
     candidate: &Contract,
     head: Option<&str>,
+    repository: Option<&str>,
 ) -> ContractDiff {
     let mut b = Builder {
         changes: Vec::new(),
         candidate,
         head,
+        repository,
     };
 
     if base.project_license != candidate.project_license {
@@ -708,9 +740,24 @@ pub fn compare_contracts(
         }
     }
 
+    for (id, cand_value) in &candidate.severity {
+        if !base.severity.contains_key(id) {
+            b.push(
+                "CONTRACT_DIAGNOSTIC_SEVERITY_OVERRIDE_ADDED",
+                ChangeCategory::Severity,
+                Severity::Major,
+                format!("severity:{id}"),
+                format!("a severity override for {id} was added ({cand_value}); adding an override can suppress a finding"),
+                None,
+                Some(cand_value.clone()),
+                true,
+            );
+        }
+    }
+
     // Approval binding problems are reported even without a matching change.
     for approval in &candidate.approvals {
-        if let Some(problem) = approval_problem(approval, candidate, head) {
+        if let Some(problem) = approval_problem(approval, candidate, head, repository) {
             b.push(
                 "CONTRACT_APPROVAL_INVALID",
                 ChangeCategory::Approval,
@@ -812,7 +859,12 @@ mod tests {
     const HEAD: &str = "abcdef1234567890abcdef1234567890abcdef12";
 
     fn diff(base: &Contract, candidate: &Contract, head: Option<&str>) -> ContractDiff {
-        compare_contracts(base, candidate, head)
+        compare_contracts(
+            base,
+            candidate,
+            head,
+            Some("https://github.com/mao2009/license-analyzer-rs"),
+        )
     }
 
     #[test]
@@ -928,7 +980,7 @@ mod tests {
         candidate.approvals.push(ContractApproval {
             id: "AP-1".into(),
             subject: "license:GPL-2.0-only".into(),
-            repository: "r".into(),
+            repository: "https://github.com/mao2009/license-analyzer-rs".into(),
             target_head: HEAD.into(),
             contract_digest: digest,
             approver: "mao2009".into(),
@@ -956,5 +1008,95 @@ mod tests {
         let d = diff(&base, &base, Some(HEAD));
         assert!(d.changes.is_empty());
         assert_eq!(d.merge_blockers, 0);
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    use crate::load::{contract_digest, default_contract};
+    use crate::model::ContractApproval;
+
+    const HEAD: &str = "abcdef1234567890abcdef1234567890abcdef12";
+    const REPO: &str = "https://github.com/mao2009/license-analyzer-rs";
+
+    fn approval(
+        candidate: &Contract,
+        subject: &str,
+        target_head: &str,
+        repository: &str,
+    ) -> ContractApproval {
+        ContractApproval {
+            id: "AP-1".into(),
+            subject: subject.into(),
+            repository: repository.into(),
+            target_head: target_head.into(),
+            contract_digest: contract_digest(candidate),
+            approver: "mao2009".into(),
+            role: "owner".into(),
+            conditions: vec![],
+        }
+    }
+
+    #[test]
+    fn added_severity_override_is_weakening() {
+        let base = default_contract();
+        let mut candidate = base.clone();
+        candidate.severity.insert("LIC050".into(), "INFO".into());
+        let d = compare_contracts(&base, &candidate, Some(HEAD), Some(REPO));
+        let change = d
+            .changes
+            .iter()
+            .find(|c| c.id == "CONTRACT_DIAGNOSTIC_SEVERITY_OVERRIDE_ADDED")
+            .expect("added override must be detected");
+        assert!(change.weakening);
+        assert!(change.is_blocking());
+    }
+
+    #[test]
+    fn approval_from_another_repository_is_rejected() {
+        let base = default_contract();
+        let mut candidate = base.clone();
+        candidate.policy.allowed.push("GPL-2.0-only".into());
+        candidate.approvals.push(approval(
+            &candidate,
+            "license:GPL-2.0-only",
+            HEAD,
+            "https://github.com/someone/other-repo",
+        ));
+        let d = compare_contracts(&base, &candidate, Some(HEAD), Some(REPO));
+        assert!(d
+            .changes
+            .iter()
+            .any(|c| c.id == "CONTRACT_APPROVAL_INVALID"));
+        assert!(d.merge_blockers >= 1);
+    }
+
+    #[test]
+    fn short_head_does_not_satisfy_longer_approval_target() {
+        let base = default_contract();
+        let mut candidate = base.clone();
+        candidate.policy.allowed.push("GPL-2.0-only".into());
+        candidate
+            .approvals
+            .push(approval(&candidate, "license:GPL-2.0-only", HEAD, REPO));
+        let short_head = &HEAD[..7];
+        let d = compare_contracts(&base, &candidate, Some(short_head), Some(REPO));
+        assert!(d.merge_blockers >= 1);
+    }
+
+    #[test]
+    fn approval_without_repository_identity_is_unverifiable() {
+        let base = default_contract();
+        let mut candidate = base.clone();
+        candidate.policy.allowed.push("GPL-2.0-only".into());
+        candidate
+            .approvals
+            .push(approval(&candidate, "license:GPL-2.0-only", HEAD, REPO));
+        let d = compare_contracts(&base, &candidate, Some(HEAD), None);
+        assert!(d
+            .changes
+            .iter()
+            .any(|c| c.id == "CONTRACT_APPROVAL_INVALID"));
     }
 }

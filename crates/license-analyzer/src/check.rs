@@ -201,6 +201,14 @@ pub fn run_scan(request: AnalysisRequest) -> AnalysisOutcome {
     b.input_digest = scan.input_digest.clone();
     if scan.scope.analyzed_files == 0 {
         b.incomplete = true;
+        b.add([Diagnostic::new(
+            "LIC070",
+            Severity::Major,
+            "Nothing was analyzed",
+            "The analyzed file count is zero; an empty result is not a pass.",
+        )
+        .disposition(Disposition::MergeBlocker)
+        .rationale("A tool that analyzed nothing cannot conclude anything.")]);
     }
     b.scan = Some(scan);
     b.finish()
@@ -691,6 +699,7 @@ fn exception_matches(
     exception: &Exception,
     package: &DependencyPackage,
     ids: &BTreeSet<String>,
+    manifest_rel: &str,
 ) -> bool {
     let mut constraints = 0usize;
     let mut matched = 0usize;
@@ -712,7 +721,7 @@ fn exception_matches(
     if let Some(path) = &exception.path {
         constraints += 1;
         if glob::Pattern::new(path)
-            .map(|p| p.matches(&package.manifest_path))
+            .map(|p| p.matches(manifest_rel))
             .unwrap_or(false)
         {
             matched += 1;
@@ -801,10 +810,15 @@ fn evaluate_dependency_policy(b: &mut OutcomeBuilder, deps: &DependencyReport) {
         };
         let ids = parsed.license_ids();
 
+        let manifest_rel = Path::new(&package.manifest_path)
+            .strip_prefix(b.ctx.root.root())
+            .unwrap_or(Path::new(&package.manifest_path))
+            .to_string_lossy()
+            .replace('\\', "/");
         if let Some(exception) = contract
             .exceptions
             .iter()
-            .find(|e| exception_matches(e, package, &ids))
+            .find(|e| exception_matches(e, package, &ids, &manifest_rel))
         {
             exception_notes += 1;
             b.add([Diagnostic::new(
@@ -908,7 +922,13 @@ fn evaluate_dependency_policy(b: &mut OutcomeBuilder, deps: &DependencyReport) {
                 .rationale("Fail-closed: a license that is neither allowed, denied nor conditional is not a pass.")]),
                 _ => {}
             }
-        } else if !satisfiable_allowed && worst.1 == "CONDITIONAL" {
+        } else if !satisfiable_allowed
+            && satisfiable
+            && parsed
+                .terms()
+                .iter()
+                .any(|t| policy_term_class(&contract, &t.id).1 == "CONDITIONAL")
+        {
             let conds: Vec<String> = contract
                 .policy
                 .conditional
@@ -1090,7 +1110,12 @@ fn contract_change_analysis(b: &mut OutcomeBuilder) {
     match git_show(b.ctx.root.root(), &base_ref, &contract_path) {
         Ok(text) => match parse_contract(&text) {
             Ok(base) => {
-                let diff = compare_contracts(&base, &candidate, b.ctx.head.as_deref());
+                let diff = compare_contracts(
+                    &base,
+                    &candidate,
+                    b.ctx.head.as_deref(),
+                    b.ctx.git.repository.as_deref(),
+                );
                 b.add(diff.to_diagnostics());
                 if diff.merge_blockers > 0 {
                     b.incomplete = true;
@@ -1352,8 +1377,6 @@ pub const DIAGNOSTIC_CATALOG: &[DiagnosticDoc] = &[
     DiagnosticDoc { id: "LIC063", title: "Stale evidence", meaning: "Evidence was produced for another HEAD or an earlier tool/contract version." },
     DiagnosticDoc { id: "LIC064", title: "Contract change information", meaning: "A non-blocking contract change was recorded." },
     DiagnosticDoc { id: "LIC070", title: "Scope or coverage problem", meaning: "The analyzed scope is empty, too small, excluded, or a required analysis did not run." },
-    DiagnosticDoc { id: "LIC071", title: "External tool failure", meaning: "An external tool failed; the corresponding analysis is incomplete." },
-    DiagnosticDoc { id: "LIC080", title: "Distribution package problem", meaning: "A license or NOTICE file is not part of the distribution package." },
     DiagnosticDoc { id: "LIC081", title: "Binary asset", meaning: "A binary/generated asset needs provenance and license review." },
 ];
 

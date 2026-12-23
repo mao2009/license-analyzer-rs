@@ -32,6 +32,21 @@ Format follows Keep a Changelog; versions use Semantic Versioning.
 - Documentation: quick start, CLI, MCP, contract, diagnostics, provenance, threat
   model, architecture, supported licenses, limitations.
 
+### Hardened after independent review
+
+- Unreadable subtrees and source files now produce `LIC001` merge blockers instead of
+  silently narrowing the analyzed scope; oversized files are reported as explicit
+  scope limits.
+- Adding a severity override is treated as contract weakening and requires approval.
+- Conditional obligations are surfaced for OR expressions whose satisfying branch is
+  conditional.
+- Approvals are bound to the origin repository URL and the candidate HEAD prefix rule
+  is strict.
+- Exception path globs are matched relative to the analysis root.
+- Provenance path probes go through `SafeRoot`.
+- `scan` on an empty project reports `LIC070`.
+- Removed never-emitted diagnostic ids from the catalog.
+
 ### Known limitations
 
 - SARIF and baseline files are not implemented.

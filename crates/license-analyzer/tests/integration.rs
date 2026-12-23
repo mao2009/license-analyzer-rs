@@ -223,6 +223,10 @@ fn contract_weakening_needs_head_bound_owner_approval() {
         std::fs::read_to_string(workspace_root().join("fixtures/project/strict.toml")).unwrap();
     std::fs::write(root.join("license.contract.toml"), &contract).unwrap();
     git(&root, &["init", "-q"]);
+    git(
+        &root,
+        &["remote", "add", "origin", "https://example.invalid/repo"],
+    );
     git(&root, &["add", "."]);
     git(
         &root,
@@ -369,4 +373,126 @@ fn adversarial_inputs_are_reported_not_ignored() {
         .skipped
         .iter()
         .any(|s| s.path.contains("link.rs") && s.reason.contains("symlink")));
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_subtree_is_not_a_pass() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, root) = project_fixture();
+    let hidden = root.join("hidden");
+    std::fs::create_dir_all(&hidden).unwrap();
+    std::fs::write(hidden.join("GPL.txt"), "GNU General Public License").unwrap();
+    std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let outcome = run_scan(request(root.clone()));
+    std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let scan = outcome.scan.unwrap();
+    let had_walk_error = scan
+        .scope
+        .skipped
+        .iter()
+        .any(|s| s.reason.starts_with("walk error"));
+    if had_walk_error {
+        assert!(scan
+            .diagnostics
+            .iter()
+            .any(|d| d.id == "LIC001" && d.severity == Severity::Major));
+    }
+}
+
+#[test]
+fn exception_path_is_matched_relative_to_root() {
+    let (_dir, root) = project_fixture();
+    let contract = std::fs::read_to_string(root.join("strict.toml")).unwrap()
+        + r#"
+
+[[exceptions]]
+id = "EX-PATH"
+path = "vendor/gpl-dep/Cargo.toml"
+reason = "path-scoped test exception"
+
+[exceptions.approval]
+approver = "owner"
+role = "owner"
+"#;
+    std::fs::write(root.join("exception.toml"), contract).unwrap();
+    let mut req = request(root);
+    req.contract_path = "exception.toml".into();
+    let outcome = run_check(req);
+    assert!(outcome
+        .report
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC034" && d.detected.contains("EX-PATH")));
+    assert!(!outcome
+        .report
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC030" && d.message.contains("gpl-dep")));
+}
+
+#[test]
+fn or_expression_satisfied_by_conditional_still_reports_conditions() {
+    let (_dir, root) = project_fixture();
+    let dep_manifest = root.join("vendor/gpl-dep/Cargo.toml");
+    let text = std::fs::read_to_string(&dep_manifest).unwrap().replace(
+        "license = \"GPL-3.0-only\"",
+        "license = \"MPL-2.0 OR BSD-4-Clause\"",
+    );
+    std::fs::write(&dep_manifest, text).unwrap();
+    std::fs::write(
+        root.join("vendor/gpl-dep/LICENSE"),
+        "Mozilla Public License Version 2.0\n\nThis Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.",
+    )
+    .unwrap();
+    let contract = std::fs::read_to_string(root.join("strict.toml")).unwrap()
+        + r#"
+
+[[policy.conditional]]
+license = "MPL-2.0"
+conditions = ["provide the source of covered files"]
+obligations = ["SOURCE_FILES"]
+"#;
+    std::fs::write(root.join("conditional.toml"), contract).unwrap();
+    let mut req = request(root);
+    req.contract_path = "conditional.toml".into();
+    let outcome = run_check(req);
+    let conditional = outcome
+        .report
+        .diagnostics
+        .iter()
+        .find(|d| d.id == "LIC031" && d.message.contains("MPL-2.0"));
+    assert!(
+        conditional.is_some(),
+        "conditional branch conditions must be surfaced: {:?}",
+        outcome
+            .report
+            .diagnostics
+            .iter()
+            .map(|d| (&d.id, &d.message))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn scan_on_empty_project_reports_nothing_analyzed() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("license.contract.toml"),
+        std::fs::read_to_string(workspace_root().join("fixtures/project/strict.toml")).unwrap(),
+    )
+    .unwrap();
+    let outcome = run_scan(AnalysisRequest {
+        root: dir.path().to_path_buf(),
+        ..AnalysisRequest::default()
+    });
+    assert!(outcome
+        .report
+        .diagnostics
+        .iter()
+        .any(|d| d.id == "LIC070" && d.severity == Severity::Major));
+    assert_eq!(
+        outcome.report.status,
+        license_core::diagnostic::AnalysisStatus::AnalysisIncomplete
+    );
 }

@@ -124,7 +124,10 @@ Approvals are bound to:
 - optional `conditions`
 
 An approval whose HEAD does not match the candidate HEAD, or whose digest does not
-match the candidate contract, is rejected. An AI cannot approve its own change.
+match the candidate contract, is rejected. The candidate HEAD must extend the approved
+`target_head` prefix (a short caller-supplied HEAD cannot satisfy a longer target), and
+the approval repository is compared with the repository's `origin` remote URL. Without
+a known origin, approvals cannot be verified. An AI cannot approve its own change.
 
 ## Digest
 
@@ -148,7 +151,7 @@ The following are treated as weakening (blocking unless validly approved):
 - adding or changing exceptions
 - disabling evidence, coverage or analysis requirements
 - raising the similarity threshold (less sensitive)
-- lowering a diagnostic severity override or removing it
+- adding, lowering or removing a diagnostic severity override
 
 Strengthening changes (adding denials, removing exclusions, ...) are recorded but
 are not blocking.

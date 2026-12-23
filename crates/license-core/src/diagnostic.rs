@@ -382,7 +382,7 @@ impl Report {
     pub fn new(scope: Scope, evidence: Evidence, diagnostics: Vec<Diagnostic>) -> Self {
         let status = if diagnostics
             .iter()
-            .any(|d| d.id == "LIC000" || d.id == "LIC020" || d.id == "LIC071")
+            .any(|d| d.id == "LIC000" || d.id == "LIC020")
         {
             AnalysisStatus::AnalysisIncomplete
         } else {

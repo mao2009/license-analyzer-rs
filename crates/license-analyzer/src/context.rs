@@ -61,6 +61,8 @@ pub struct GitInfo {
     pub available: bool,
     pub head: Option<String>,
     pub dirty: Option<bool>,
+    /// Origin remote URL, used to bind approvals to a repository.
+    pub repository: Option<String>,
     pub detail: Option<String>,
 }
 
@@ -87,6 +89,7 @@ pub fn git_info(root: &std::path::Path) -> GitInfo {
                 available: true,
                 head: Some(head),
                 dirty,
+                repository: run_git(root, &["remote", "get-url", "origin"]).ok(),
                 detail: None,
             }
         }
@@ -94,6 +97,7 @@ pub fn git_info(root: &std::path::Path) -> GitInfo {
             available: false,
             head: None,
             dirty: None,
+            repository: None,
             detail: Some(err),
         },
     }

@@ -11,7 +11,6 @@ use crate::spdx_expr::ParsedExpression;
 use crate::util::normalize_rel_path;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
 pub const LEDGER_SCHEMA_VERSION: &str = "1";
 
@@ -251,7 +250,9 @@ pub fn validate_ledger(
                     .map(|p| glob_files.iter().any(|f| p.matches(f)))
                     .unwrap_or(false)
             } else {
-                Path::new(root.root()).join(&normalized).exists()
+                // SafeRoot rejects drive-qualified/absolute paths and symlink
+                // escapes on every platform.
+                root.resolve(&normalized).is_ok()
             };
             if require_paths && !path_exists {
                 diagnostics.push(
@@ -592,5 +593,47 @@ verification = "UNVERIFIED"
         assert!(diags
             .iter()
             .any(|d| d.id == "LIC040" && d.severity == Severity::Medium));
+    }
+}
+
+#[cfg(test)]
+mod glob_tests {
+    use super::*;
+
+    #[test]
+    fn glob_path_is_checked_against_existing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.c"), "int x;").unwrap();
+        let root = SafeRoot::new(dir.path()).unwrap();
+        let ledger = parse_ledger(
+            r#"
+schema_version = "1"
+[[entries]]
+id = "P1"
+path = "*.c"
+kind = "own"
+license = "MIT"
+verification = "UNVERIFIED"
+"#,
+        )
+        .unwrap();
+        let diags = validate_ledger(&root, &ledger, true);
+        assert!(!diags
+            .iter()
+            .any(|d| d.id == "LIC040" && d.message.contains("missing path")));
+        let missing = parse_ledger(
+            r#"
+schema_version = "1"
+[[entries]]
+id = "P2"
+path = "*.zzz"
+kind = "own"
+license = "MIT"
+verification = "UNVERIFIED"
+"#,
+        )
+        .unwrap();
+        let diags = validate_ledger(&root, &missing, true);
+        assert!(diags.iter().any(|d| d.id == "LIC040"));
     }
 }

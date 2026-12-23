@@ -206,6 +206,65 @@ pub fn scan_project(root: &SafeRoot, contract: &Contract, options: &ScanOptions)
             .rationale("The analyzed set is incomplete."),
         );
     }
+    let walk_errors: Vec<&license_core::diagnostic::ScopeSkip> = walked
+        .skipped
+        .iter()
+        .filter(|s| s.reason.starts_with("walk error") || s.reason.starts_with("metadata error"))
+        .collect();
+    if !walk_errors.is_empty() {
+        result.diagnostics.push(
+            Diagnostic::new(
+                "LIC001",
+                Severity::Major,
+                "Part of the tree could not be analyzed",
+                format!(
+                    "{} entries could not be walked (e.g. {})",
+                    walk_errors.len(),
+                    walk_errors
+                        .iter()
+                        .take(3)
+                        .map(|s| format!("{}: {}", s.path, s.reason))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+            )
+            .disposition(Disposition::MergeBlocker)
+            .detected(format!("{} unreadable entries", walk_errors.len()))
+            .rationale(
+                "An unreadable subtree can hide license evidence. It is not an empty or clean scope.",
+            )
+            .suggestion("fix permissions or exclude the subtree explicitly with a reason"),
+        );
+    }
+    let too_large: Vec<&license_core::diagnostic::ScopeSkip> = walked
+        .skipped
+        .iter()
+        .filter(|s| s.reason.starts_with("file too large"))
+        .collect();
+    if !too_large.is_empty() {
+        result.diagnostics.push(
+            Diagnostic::new(
+                "LIC001",
+                Severity::Medium,
+                "Files exceeded the size limit",
+                format!(
+                    "{} files were skipped by the explicit size limit (e.g. {})",
+                    too_large.len(),
+                    too_large
+                        .iter()
+                        .take(3)
+                        .map(|s| s.path.clone())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )
+            .disposition(Disposition::FollowUp)
+            .detected(format!("{} oversized files", too_large.len()))
+            .rationale(
+                "Size limits are recorded in the scope; the skipped files were not analyzed.",
+            ),
+        );
+    }
     if !contract.scope.include.is_empty() {
         excludes.push(ScopeExclusion {
             pattern: contract.scope.include.join(", "),
@@ -490,12 +549,13 @@ pub fn scan_project(root: &SafeRoot, contract: &Contract, options: &ScanOptions)
                     result.diagnostics.push(
                         Diagnostic::new(
                             "LIC001",
-                            Severity::Medium,
+                            Severity::Major,
                             "Source file could not be read",
                             format!("{rel}: {err}"),
                         )
                         .at(Location::file(rel))
-                        .disposition(Disposition::FollowUp),
+                        .disposition(Disposition::MergeBlocker)
+                        .rationale("An unreadable source file can hide license headers and code provenance."),
                     );
                 }
             }
