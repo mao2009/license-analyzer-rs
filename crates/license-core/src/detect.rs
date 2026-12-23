@@ -92,10 +92,15 @@ pub fn license_file_kind(file_name: &str) -> Option<LicenseFileKind> {
     let lower = file_name.to_ascii_lowercase();
     // Configuration files such as `license.contract.toml` are not license
     // carriers even though their name starts with "license".
-    if lower.ends_with(".toml")
-        || lower.ends_with(".json")
-        || lower.ends_with(".yaml")
-        || lower.ends_with(".yml")
+    // A license carrier is a text document, not a program or a build
+    // input: `license-analyze.sh` or `LICENSE.rs` merely mention the word.
+    const CODE_EXTENSIONS: &[&str] = &[
+        ".sh", ".bash", ".zsh", ".fish", ".py", ".rs", ".c", ".h", ".cc", ".cpp", ".hpp", ".js",
+        ".ts", ".go", ".java", ".rb", ".pl", ".ps1", ".bat", ".cmd", ".lua", ".php", ".cs",
+        ".swift", ".kt", ".scala", ".r", ".jl", ".m", ".mm", ".json", ".yaml", ".yml", ".toml",
+        ".ini", ".cfg", ".conf", ".lock",
+    ];
+    if CODE_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
         || [
             "contract", "notes", "audit", "policy", "template", "header", "report",
         ]
@@ -759,6 +764,10 @@ mod tests {
         assert_eq!(license_file_kind("license.contract.toml"), None);
         assert_eq!(license_file_kind("LICENSE-NOTES.md"), None);
         assert_eq!(license_file_kind("docs/license-audit.md"), None);
+        // A program whose name mentions "license" is not a license carrier.
+        assert_eq!(license_file_kind("scripts/license-analyze.sh"), None);
+        assert_eq!(license_file_kind("license_check.py"), None);
+        assert_eq!(license_file_kind("LICENSE.rs"), None);
     }
 
     #[test]

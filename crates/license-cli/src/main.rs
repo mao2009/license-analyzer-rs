@@ -42,6 +42,7 @@ impl From<UseModeArg> for UseMode {
 #[command(
     name = "license-analyzer",
     version,
+    long_version = license_core::diagnostic::build_stamp().leak() as &'static str,
     about = "Deterministic license, dependency, provenance and contract analysis for Rust projects",
     long_about = "license-analyzer is a static, deterministic analysis tool. It reports technical \
                   license evidence and never replaces legal advice. An empty or incomplete analysis \
